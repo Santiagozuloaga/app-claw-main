@@ -34,7 +34,9 @@ fun AgentExecutionProgressBar(
     task: AgentTask,
     modifier: Modifier = Modifier,
     estimatedCostUsd: Double = 0.0000,
-    tokensPerSecond: Float = 42.8f,
+    // 0 hasta que el llamador pase una velocidad medida: el 42.8f anterior se renderizaba como
+    // si fuera el rendimiento real del modelo. Coincide con HardwareTelemetry.tokensPerSecond.
+    tokensPerSecond: Float = 0f,
     estimatedTokens: Int = (task.progress * 850).toInt(),
     executionTimeSeconds: Float = task.progress * 2.4f,
     onCancelTask: ((String) -> Unit)? = null

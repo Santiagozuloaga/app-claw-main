@@ -4,3 +4,7 @@ local.properties
 *.iml
 .cxx/
 captures/
+
+libs/
+out*/
+*.log
