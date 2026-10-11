@@ -53,9 +53,11 @@ class ModelDownloadManager(private val storage: ModelStorage) {
                 val useRealNetwork = model.downloadUrl.startsWith("http")
                 
                 if (useRealNetwork) {
+                    var conexionHttp: java.net.HttpURLConnection? = null
                     try {
                         val url = java.net.URL(model.downloadUrl)
                         val connection = url.openConnection() as java.net.HttpURLConnection
+                        conexionHttp = connection
                         connection.requestMethod = "GET"
                         if (existingBytes > 0) {
                             connection.setRequestProperty("Range", "bytes=$existingBytes-")
@@ -117,6 +119,10 @@ class ModelDownloadManager(private val storage: ModelStorage) {
                                 "${e.message ?: "sin mensaje"}). No se simulan pesos locales.")
                         onComplete(false)
                         return@launch
+                    } finally {
+                        // Fase 7: sin disconnect() el socket de la descarga quedaba retenido hasta
+                        // el colector, también al cancelar o al fallar a mitad.
+                        conexionHttp?.disconnect()
                     }
                 } else {
                     failDownload(model.id, "El descriptor '${model.name}' no trae URL de descarga " +

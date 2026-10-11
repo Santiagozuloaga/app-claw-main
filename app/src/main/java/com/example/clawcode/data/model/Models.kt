@@ -221,7 +221,9 @@ data class OllamaConfig(
     val hostUrl: String = "http://10.0.2.2:11434",
     val modelName: String = "qwen3.5:custom-claw",
     val openClawWebhookUrl: String = "https://api.openclaw.io/v1/whatsapp/webhook",
-    val useOnDeviceLiteRTFallback: Boolean = true,
+    // La app no tiene runtime en proceso: el valor de fábrica no puede decir "local".
+    // El usuario sigue pudiendo marcarlo en Ajustes ("Procesamiento Local").
+    val useOnDeviceLiteRTFallback: Boolean = false,
     val isConnected: Boolean = true
 )
 

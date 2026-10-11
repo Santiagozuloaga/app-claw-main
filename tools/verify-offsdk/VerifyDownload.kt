@@ -193,6 +193,23 @@ fun main() = runBlocking {
         snapMalo.error.take(120))
     srvMalo.stop()
 
+    println()
+    println("=== DL-5: invariantes de la ruta de descarga y de la configuración de fábrica ===")
+    val fuenteDescargas = java.io.File(
+        "../app-claw-main/app/src/main/java/com/example/clawcode/core/download/ModelDownloadManager.kt"
+    ).readText()
+    check("la conexión HTTP se libera siempre (finally + disconnect)",
+        Regex("finally \\{[\\s\\S]{0,240}conexionHttp\\?\\.disconnect\\(\\)").containsMatchIn(fuenteDescargas) &&
+                fuenteDescargas.contains("conexionHttp = connection"),
+        "disconnect en finally")
+    // Se comprueba el código, no los comentarios: una nota explica que existía runSimulation().
+    val codigoDescargas = fuenteDescargas.lines().joinToString("\n") { it.substringBefore("//") }
+    check("el descargador no vuelve a simular pesos", !codigoDescargas.contains("runSimulation"),
+        "sin runSimulation en código")
+    val configFabrica = com.example.clawcode.data.model.OllamaConfig()
+    check("de fábrica la app no afirma ejecutar modelos en el dispositivo",
+        !configFabrica.useOnDeviceLiteRTFallback, "useOnDeviceLiteRTFallback=${configFabrica.useOnDeviceLiteRTFallback}")
+
     scope.cancel()
     println()
     if (failures == 0) println("TODAS LAS PRUEBAS PASARON") else println("$failures PRUEBAS FALLARON")
