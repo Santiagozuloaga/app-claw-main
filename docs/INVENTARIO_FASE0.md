@@ -44,3 +44,6 @@ Verificado con ejecución en `tools/verify-offsdk` (**18 arneses, 478 PASS / 0 F
 ## Escalera de verificación (Fase 8) — dónde se paró
 
 1. Inspección estática: hecha. 2. Compilación: **parcial** — kotlinc del IDE sobre las fuentes reales del módulo `app` (sin Compose/Android), no `assembleDebug`. 3. Pruebas: 18 arneses + la única JUnit del proyecto (ésta **sin ejecutar**: no hay Gradle). 4. Integración: el arnés levanta servidores HTTP falsos y reales. 5. **Emulador/dispositivo: no hecho** (sin SDK, adb, JDK 17 ni `gradle/wrapper`). 6. Inferencia real: **hecha contra Ollama 0.34.4 del host**, no dentro del proceso de la app.
+- **Fase 5/7 (config y recursos):** el único punto donde quedaba una contradicción de configuración era
+  `useOnDeviceLiteRTFallback = true` de fábrica frente a una app sin runtime en proceso; puesto a `false`
+  (el ajuste manual sigue existiendo). Y la descarga de modelos no liberaba su `HttpURLConnection`.
