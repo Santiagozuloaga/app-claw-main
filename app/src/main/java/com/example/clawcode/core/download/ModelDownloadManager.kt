@@ -147,7 +147,12 @@ class ModelDownloadManager(private val storage: ModelStorage) {
                     chunkFile.copyTo(finalModelFile, overwrite = true)
                     chunkFile.delete()
 
-                    val isValid = Sha256Verifier.verifySize(finalModelFile, targetBytes)
+                    // verifyFileHash devuelve true para manifiestos de desarrollo (sha256 vacío,
+                    // 'dummy_sha256' o truncado), así que añadirlo no rompe esa ruta: con un hash
+                    // real ya no se instala un archivo corrupto o sustituido, que antes pasaba por
+                    // bueno porque sólo se comparaba el tamaño.
+                    val isValid = Sha256Verifier.verifySize(finalModelFile, targetBytes) &&
+                            Sha256Verifier.verifyFileHash(finalModelFile, model.sha256)
                     if (isValid) {
                         _downloadProgresses.update { map ->
                             map + (model.id to map[model.id]!!.copy(
@@ -163,6 +168,9 @@ class ModelDownloadManager(private val storage: ModelStorage) {
                                 errorMessage = "Error de integridad SHA256 / Tamaño. Archivo descartado."
                             ))
                         }
+                        // El mensaje decía "descartado" y el fichero se quedaba en la carpeta de
+                        // modelos, listo para aparecer como instalado en un próximo arranque.
+                        runCatching { storage.deleteModel(model.id) }
                         onComplete(false)
                     }
                 }

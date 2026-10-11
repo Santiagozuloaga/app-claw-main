@@ -157,6 +157,42 @@ fun main() = runBlocking {
     check("no se instala ningún modelo",
         !File(storage3.getModelFolder(dead.id), "model.gguf").exists(), "sin archivo instalado")
 
+    println()
+    println("=== DL-4: con SHA-256 declarado, la integridad se comprueba de verdad ===")
+    val esperado = ByteArray(TOTAL_BYTES) { expectedByte(it) }
+    val hashCorrecto = java.security.MessageDigest.getInstance("SHA-256").digest(esperado)
+        .joinToString("") { "%02x".format(it) }
+
+    val srvOk = FakeModelServer()
+    val storOk = ModelStorage(Application())
+    val mgrOk = ModelDownloadManager(storOk)
+    val modOk = descriptor(srvOk.baseUrl, id = "m-hash-bueno").copy(sha256 = hashCorrecto)
+    val okVerdadero = AtomicBoolean(false)
+    scope.launch { mgrOk.startOrResumeDownload(modOk, this) { ok -> okVerdadero.set(ok) } }
+    val snapOk = awaitStatus(mgrOk, modOk.id)
+    check("con el hash correcto la instalación pasa", snapOk.status == DownloadStatus.INSTALLED && okVerdadero.get(),
+        "status=${snapOk.status} ok=${okVerdadero.get()}")
+    check("el fichero instalado sigue en su sitio", File(storOk.getModelFolder(modOk.id), "model.gguf").isFile,
+        "presente")
+    srvOk.stop()
+
+    val srvMalo = FakeModelServer()
+    val storMalo = ModelStorage(Application())
+    val mgrMalo = ModelDownloadManager(storMalo)
+    val modMalo = descriptor(srvMalo.baseUrl, id = "m-hash-malo")
+        .copy(sha256 = "0".repeat(64))
+    val okFalso = AtomicBoolean(true)
+    scope.launch { mgrMalo.startOrResumeDownload(modMalo, this) { ok -> okFalso.set(ok) } }
+    val snapMalo = awaitStatus(mgrMalo, modMalo.id)
+    check("un hash que no corresponde impide dar el modelo por instalado",
+        snapMalo.status == DownloadStatus.ERROR && !okFalso.get(),
+        "status=${snapMalo.status} ok=${okFalso.get()}")
+    check("el mensaje de integridad es cierto: el archivo se descarta",
+        snapMalo.error.contains("integridad") &&
+                !File(storMalo.getModelFolder(modMalo.id), "model.gguf").exists(),
+        snapMalo.error.take(120))
+    srvMalo.stop()
+
     scope.cancel()
     println()
     if (failures == 0) println("TODAS LAS PRUEBAS PASARON") else println("$failures PRUEBAS FALLARON")
