@@ -60,12 +60,17 @@ private class SlowOllama(
 ) {
     val chatCalls = Collections.synchronizedList(mutableListOf<String>())
     val tagsHits = java.util.concurrent.atomic.AtomicInteger(0)
+    private val enVuelo = java.util.concurrent.atomic.AtomicInteger(0)
+    val maxEnVuelo = java.util.concurrent.atomic.AtomicInteger(0)
 
     val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         createContext("/api/chat") { exchange ->
             val body = exchange.requestBody.readBytes().decodeToString()
             chatCalls.add(body)
+            val activos = enVuelo.incrementAndGet()
+            maxEnVuelo.accumulateAndGet(activos) { actual, nuevo -> maxOf(actual, nuevo) }
             Thread.sleep(sleepMs)
+            enVuelo.decrementAndGet()
             val isFirst = chatCalls.size == 1
             when {
                 mode == "http500" -> respond(exchange, 500, """{"error":"el modelo de pega se cayó"}""")
@@ -326,6 +331,49 @@ fun main() = runBlocking {
         conArchivo.chatCalls.size == 1 && lastJarvis(engineArchivo).contains(REPLIES),
         "peticiones=${conArchivo.chatCalls.size} respuesta=${lastJarvis(engineArchivo).take(40)}")
     vacio.stop(); conArchivo.stop()
+
+    println()
+    println("=== CL-9: dos envíos casi simultáneos se serializan ===")
+    val par = SlowOllama(320)
+    val enginePar = newEngine(par)
+    val antesPar = enginePar.chatMessages.value.size
+    kotlinx.coroutines.coroutineScope {
+        launch { enginePar.sendChatMessage("primero", null, null, MobileActionEngine(Context())) }
+        delay(40)
+        launch { enginePar.sendChatMessage("segundo", null, null, MobileActionEngine(Context())) }
+    }
+    delay(120)
+    check("nunca hay dos turnos en vuelo contra el runtime", par.maxEnVuelo.get() == 1,
+        "máximo simultáneo=${par.maxEnVuelo.get()}")
+    check("los dos turnos llegaron, en orden y uno por turno",
+        par.chatCalls.size == 2 && par.chatCalls[0].contains("primero") && par.chatCalls[1].contains("segundo"),
+        "peticiones=${par.chatCalls.size}")
+    check("el segundo turno vio la respuesta completa del primero en su historial",
+        par.chatCalls[1].contains(REPLIES), "longitud=${par.chatCalls[1].length}")
+    val cola = enginePar.chatMessages.value.drop(antesPar).map { it.sender }
+    check("el chat queda como USER, JARVIS, USER, JARVIS sin mezclar burbujas",
+        cola == listOf("USER", "JARVIS", "USER", "JARVIS"), cola.joinToString(","))
+    check("ambos turnos terminados: el estado de vuelta reposa",
+        enginePar.chatAwaitingRuntime.value == null, "${enginePar.chatAwaitingRuntime.value}")
+    par.stop()
+
+    println()
+    println("=== CL-10: invariantes de estado compartido en el motor (sobre la fuente real) ===")
+    val fuenteMotor = java.io.File(
+        "../app-claw-main/app/src/main/java/com/example/clawcode/engine/ClawEngine.kt"
+    ).readText()
+    check("el formateo de hora no comparte un SimpleDateFormat entre hilos",
+        Regex("""= SimpleDateFormat\(""").findAll(fuenteMotor).count() == 1 &&
+                fuenteMotor.contains("ThreadLocal<SimpleDateFormat>") &&
+                !fuenteMotor.contains("private val dateFormat ="),
+        "instancias=${Regex("""= SimpleDateFormat\(""").findAll(fuenteMotor).count()}")
+    check("los turnos de chat están protegidos por un Mutex",
+        fuenteMotor.contains("chatTurnMutex = Mutex()") && fuenteMotor.contains("chatTurnMutex.withLock"),
+        "mutex declarado y usado")
+    check("el punto público de envío sigue siendo sendChatMessage (la UI no cambió de contrato)",
+        fuenteMotor.contains("suspend fun sendChatMessage(") &&
+                fuenteMotor.contains("private suspend fun sendChatMessageSerialized("),
+        "contrato público intacto")
 
     println()
     println("RESULTADO CARGA: $failures FAIL")

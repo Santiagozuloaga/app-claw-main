@@ -15,7 +15,8 @@ import kotlinx.coroutines.launch
 class ClawViewModel(application: Application) : AndroidViewModel(application) {
 
     val engine = ClawEngine(
-        configStore = com.example.clawcode.core.storage.PrefsOllamaConfigStore(application)
+        configStore = com.example.clawcode.core.storage.PrefsOllamaConfigStore(application),
+        chatStore = com.example.clawcode.core.storage.PrefsChatHistoryStore(application)
     )
     val mobileActionEngine = MobileActionEngine(application.applicationContext)
 

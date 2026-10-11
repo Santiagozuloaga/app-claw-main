@@ -29,6 +29,7 @@ SRC=(
   "$APP/core/download/ModelDownloadManager.kt"
   "$APP/core/storage/ModelStorage.kt"
   "$APP/core/storage/OllamaConfigStore.kt"
+  "$APP/core/storage/ChatHistoryStore.kt"
   "$APP/core/telemetry/SystemMonitor.kt"
   "$APP/engine/ClawEngine.kt"
   "$APP/engine/OllamaClient.kt"
@@ -57,6 +58,7 @@ SRC=(
   "$V/VerifyStreaming.kt"
   "$V/VerifySystemMonitor.kt"
   "$V/VerifyDownload.kt"
+  "$V/VerifyChatHistory.kt"
   "$V/VerifyGrounding.kt"
 )
 

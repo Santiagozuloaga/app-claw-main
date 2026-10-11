@@ -6,16 +6,27 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.*
 
 class ClawEngine(
     private val ollamaClient: OllamaClient = OllamaClient(),
     private val configStore: com.example.clawcode.core.storage.OllamaConfigStore =
-        com.example.clawcode.core.storage.InMemoryOllamaConfigStore()
+        com.example.clawcode.core.storage.InMemoryOllamaConfigStore(),
+    private val chatStore: com.example.clawcode.core.storage.ChatHistoryStore? = null
 ) {
 
-    private val dateFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    // SimpleDateFormat no es seguro entre hilos: los deltas del stream y el cierre de turno se
+    // publican desde Dispatchers.IO mientras la corutina del chat formatea otra hora. Un formatter
+    // por hilo evita marcas de tiempo corruptas (y minSdk 24 todavía no tiene java.time).
+    private val formatoHora = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    }
+
+    private fun horaLocal(): String =
+        checkNotNull(formatoHora.get()) { "SimpleDateFormat no disponible en este hilo" }.format(Date())
 
     private val _tasks = MutableStateFlow<List<AgentTask>>(initialTasks())
     val tasks: StateFlow<List<AgentTask>> = _tasks.asStateFlow()
@@ -35,6 +46,9 @@ class ClawEngine(
     val ollamaConfig: StateFlow<OllamaConfig> = _ollamaConfig.asStateFlow()
 
     // null = ningún turno en vuelo. Mientras vale un texto, el chat está esperando al runtime.
+    /** Serializa los turnos de chat: un envío por vez, sin entrelazar historial ni estado de carga. */
+    private val chatTurnMutex = Mutex()
+
     private val _chatAwaitingRuntime = MutableStateFlow<String?>(null)
     val chatAwaitingRuntime: StateFlow<String?> = _chatAwaitingRuntime.asStateFlow()
 
@@ -55,6 +69,18 @@ class ClawEngine(
 
     private val _chatMessages = MutableStateFlow<List<ChatMessage>>(initialChatMessages())
     val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
+
+    init {
+        // Un historial guardado sustituye a la semilla de arranque (no se duplica) y llega vacío
+        // tras un borrado, así que el orden de los turnos se conserva entre reinicios.
+        chatStore?.load()?.filter { it.sender == "USER" || it.sender == "JARVIS" }?.let { guardado ->
+            if (guardado.isNotEmpty()) _chatMessages.value = guardado
+        }
+    }
+
+    private fun persistirHistorial() {
+        chatStore?.save(_chatMessages.value)
+    }
 
     private val _hardwareTelemetry = MutableStateFlow(HardwareTelemetry())
     val hardwareTelemetry: StateFlow<HardwareTelemetry> = _hardwareTelemetry.asStateFlow()
@@ -100,7 +126,7 @@ class ClawEngine(
     }
 
     suspend fun performSearchGrounding(query: String): SearchGroundingResult {
-        val time = dateFormat.format(Date())
+        val time = horaLocal()
         val cleanQuery = query.trim()
         
         // No hay backend de búsqueda en esta build: haría falta una API de Google Search Grounding
@@ -136,7 +162,7 @@ class ClawEngine(
     }
 
     fun createTaskFromGrounding(grounding: SearchGroundingResult) {
-        val time = dateFormat.format(Date())
+        val time = horaLocal()
         val newTask = AgentTask(
             id = "task-grounded-${UUID.randomUUID().toString().take(6)}",
             title = "Tarea Grounded: ${grounding.query}",
@@ -160,6 +186,18 @@ class ClawEngine(
         attachedFileName: String? = null,
         attachedImageUri: String? = null,
         mobileActionEngine: MobileActionEngine
+    ) = chatTurnMutex.withLock {
+        // Un turno por vez: dos envíos seguidos (doble toque, o botón + dictado) se entrelazaban,
+        // el historial del segundo incluía la burbuja a medio escribir del primero y el estado
+        // "Consultando" del segundo apagaba el del primero a mitad de generación.
+        sendChatMessageSerialized(text, attachedFileName, attachedImageUri, mobileActionEngine)
+    }
+
+    private suspend fun sendChatMessageSerialized(
+        text: String,
+        attachedFileName: String?,
+        attachedImageUri: String?,
+        mobileActionEngine: MobileActionEngine
     ) {
         // Único punto por el que pasan todas las rutas de envío (chat, voz, quick actions de
         // Dashboard y Live). La pantalla ya filtra el botón, pero un dictado vacío o una llamada
@@ -173,7 +211,7 @@ class ClawEngine(
             return
         }
 
-        val time = dateFormat.format(Date())
+        val time = horaLocal()
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
             sender = "USER",
@@ -187,6 +225,7 @@ class ClawEngine(
         // veces al modelo (una como historial y otra como userText).
         val historyBeforeUserMessage = _chatMessages.value
         _chatMessages.update { it + userMsg }
+        persistirHistorial()
         com.example.clawcode.core.EventBus.tryPublish(com.example.clawcode.core.AppEvent.UserMessageSent(text))
 
         // Diagnostic trace log 1: Message received
@@ -208,7 +247,7 @@ class ClawEngine(
         _consoleLogs.update {
             it + ConsoleLog(
                 id = UUID.randomUUID().toString(),
-                timestamp = dateFormat.format(Date()),
+                timestamp = horaLocal(),
                 sender = "INTENT_RESOLVER",
                 message = if (actionName.isNotBlank()) "[ACTION_INTENT_DETECTED] Intención detectada: '$actionName' con parámetros: $params" else "[MODEL_INFERENCE_ROUTING] No se requiere acción del OS. Turno dirigido al runtime real: '${_ollamaConfig.value.modelName}' en ${_ollamaConfig.value.hostUrl}. La app no carga pesos GGUF/LiteRT en su proceso."
             )
@@ -230,7 +269,7 @@ class ClawEngine(
             finalSuccess = true
         }
 
-        val time2 = dateFormat.format(Date())
+        val time2 = horaLocal()
         val grounding = _activeGrounding.value
         val groundingContextPrefix = if (_isGroundingEnabled.value && grounding != null && grounding.isGroundingActive) {
             "🔍 [Google Search Grounding Activo: '${grounding.query}']\n"
@@ -279,7 +318,7 @@ class ClawEngine(
                         id = streamedReplyId,
                         sender = "JARVIS",
                         text = chunk,
-                        timestamp = dateFormat.format(Date())
+                        timestamp = horaLocal()
                     )
                 }
             } else {
@@ -345,6 +384,7 @@ class ClawEngine(
             // publicó el stream: se retira ese mensaje y se propaga la cancelación.
             if (provisionalPublished) {
                 _chatMessages.update { list -> list.filterNot { it.id == streamedReplyId } }
+                persistirHistorial()
             }
             throw ce
         }
@@ -364,6 +404,7 @@ class ClawEngine(
                 list + jarvisMsg
             }
         }
+        persistirHistorial()
         com.example.clawcode.core.EventBus.tryPublish(com.example.clawcode.core.AppEvent.ClawMessageGenerated(jarvisResponseText))
 
         // Diagnostic trace log 3: Model Inference Output
@@ -542,7 +583,7 @@ class ClawEngine(
         _consoleLogs.update {
             it + ConsoleLog(
                 id = UUID.randomUUID().toString(),
-                timestamp = dateFormat.format(Date()),
+                timestamp = horaLocal(),
                 sender = "OLLAMA_MODEL_RESOLVER",
                 message = "[MODEL_AUTORESOLVED] '${config.modelName}' no existe en ${config.hostUrl}. " +
                         "Reintentando con el modelo local más ligero disponible: '$resolvedModel'."
@@ -576,7 +617,7 @@ class ClawEngine(
             _consoleLogs.update {
                 it + ConsoleLog(
                     id = UUID.randomUUID().toString(),
-                    timestamp = dateFormat.format(Date()),
+                    timestamp = horaLocal(),
                     sender = "OLLAMA_HOST_DISCOVERY",
                     message = "[HOST_AUTORESOLVED] $configuredHost no responde. Runtime local encontrado en " +
                             "$candidate sirviendo '$model'. Configuración actualizada y guardada."
@@ -680,7 +721,7 @@ class ClawEngine(
                         id = bubbleId,
                         sender = "JARVIS",
                         text = delta,
-                        timestamp = dateFormat.format(Date())
+                        timestamp = horaLocal()
                     )
                 }
             } else {
@@ -706,6 +747,7 @@ class ClawEngine(
             )
         } catch (ce: kotlinx.coroutines.CancellationException) {
             _chatMessages.update { list -> list.filterNot { it.id == bubbleId } }
+            persistirHistorial()
             throw ce
         }
 
@@ -746,7 +788,7 @@ class ClawEngine(
         _consoleLogs.update {
             it + ConsoleLog(
                 id = UUID.randomUUID().toString(),
-                timestamp = dateFormat.format(Date()),
+                timestamp = horaLocal(),
                 sender = sender,
                 message = message
             )
@@ -765,7 +807,7 @@ class ClawEngine(
         taskLogs: List<String>,
         streamedBubbleId: String? = null
     ) {
-        val time = dateFormat.format(Date())
+        val time = horaLocal()
         val message = ChatMessage(
             id = streamedBubbleId ?: UUID.randomUUID().toString(),
             sender = "JARVIS",
@@ -779,6 +821,7 @@ class ClawEngine(
                 list + message
             }
         }
+        persistirHistorial()
         val task = AgentTask(
             id = "$taskIdPrefix-${UUID.randomUUID().toString().take(6)}",
             title = taskTitle,
@@ -810,7 +853,7 @@ class ClawEngine(
     }
 
     suspend fun executeQuickActionSummarizeLogs() {
-        val time = dateFormat.format(Date())
+        val time = horaLocal()
         val logs = _consoleLogs.value
         val sample = logs.takeLast(QUICK_ACTION_LOG_SAMPLE)
         val sampleText = sample.joinToString("\n") { "[${it.timestamp}] ${it.sender}: ${it.message}" }
@@ -844,7 +887,7 @@ class ClawEngine(
     }
 
     suspend fun executeQuickActionAnalyzeCode() {
-        val time = dateFormat.format(Date())
+        val time = horaLocal()
 
         val qaBubbleId = UUID.randomUUID().toString()
         val (analysisText, succeeded) = askModelStreamingInto(bubbleId = qaBubbleId,
@@ -875,7 +918,7 @@ class ClawEngine(
     }
 
     suspend fun executeQuickActionCheckMemory() {
-        val time = dateFormat.format(Date())
+        val time = horaLocal()
         val memories = _memories.value
         val realTokens = memories.sumOf { it.tokenCount }
         val compacted = memories.count { it.isCompacted }
@@ -949,7 +992,7 @@ class ClawEngine(
         messageText: String,
         mobileActionEngine: MobileActionEngine
     ) {
-        val time = dateFormat.format(Date())
+        val time = horaLocal()
         val (actionName, params) = mobileActionEngine.parseNaturalLanguageToFunctionCall(messageText)
         val (success, actionResult) = mobileActionEngine.executeActionIntent(actionName, params)
 
@@ -1002,7 +1045,7 @@ class ClawEngine(
         prompt: String,
         mobileActionEngine: MobileActionEngine
     ) {
-        val time = dateFormat.format(Date())
+        val time = horaLocal()
         val taskId = "task-" + UUID.randomUUID().toString().take(6)
 
         val config = _ollamaConfig.value
@@ -1022,7 +1065,7 @@ class ClawEngine(
 
         val (actionName, params) = mobileActionEngine.parseNaturalLanguageToFunctionCall(prompt)
         val (success, resultMsg) = mobileActionEngine.executeActionIntent(actionName, params)
-        val time2 = dateFormat.format(Date())
+        val time2 = horaLocal()
 
         // El progreso sólo avanza cuando hay un paso realmente completado; antes lo hacían
         // dos delay() sin correspondencia con ningún trabajo.
@@ -1053,7 +1096,7 @@ class ClawEngine(
             measuredFallback = measuredFallback,
             turnLabel = "Bucle asíncrono"
         )
-        val time3 = dateFormat.format(Date())
+        val time3 = horaLocal()
 
         _tasks.update { list ->
             list.map {
@@ -1103,7 +1146,7 @@ class ClawEngine(
             status = TaskStatus.PENDING,
             priority = priority,
             progress = 0f,
-            createdAt = dateFormat.format(Date()),
+            createdAt = horaLocal(),
             logs = listOf("[INIT] Task queued in Claw Engine pipeline.")
         )
         _tasks.update { listOf(newTask) + it }
@@ -1159,7 +1202,7 @@ class ClawEngine(
                     item.copy(
                         tokenCount = (item.tokenCount * 0.45).toInt(),
                         isCompacted = true,
-                        updatedAt = dateFormat.format(Date())
+                        updatedAt = horaLocal()
                     )
                 } else item
             }
@@ -1176,7 +1219,7 @@ class ClawEngine(
             value = value,
             tokenCount = value.length * 4,
             isCompacted = false,
-            updatedAt = dateFormat.format(Date())
+            updatedAt = horaLocal()
         )
         _memories.update { listOf(newMem) + it }
         recalculateStats()
@@ -1187,7 +1230,7 @@ class ClawEngine(
     }
 
     fun injectSimulatedLog(sender: String, message: String) {
-        val time = dateFormat.format(Date())
+        val time = horaLocal()
         val simLog = ConsoleLog(
             id = UUID.randomUUID().toString(),
             timestamp = time,
@@ -1331,7 +1374,7 @@ class ClawEngine(
         " • Health Status: ${_consoleLogs.value.count { it.message.contains("[ERROR") } } errores registrados en consola"
 
     suspend fun sendConsolePrompt(userMessage: String) {
-        val time = dateFormat.format(Date())
+        val time = horaLocal()
         val trimmed = userMessage.trim()
         val lower = trimmed.lowercase()
 
@@ -1460,7 +1503,7 @@ class ClawEngine(
         val isErr = lower.contains("error") || lower.contains("fail") || lower.contains("fallo")
         val agentLog = ConsoleLog(
             id = UUID.randomUUID().toString(),
-            timestamp = dateFormat.format(Date()),
+            timestamp = horaLocal(),
             sender = if (isErr) "ErrorWatcher" else commandSender,
             message = responseMessage,
             isCode = userMessage.contains("{") || userMessage.contains("/") || isErr

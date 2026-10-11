@@ -30,3 +30,17 @@ Todo lo de abajo se leyó del repositorio o se ejecutó en esta máquina. Donde 
 - El trabajo previo está versionado en `main` (baseline exacto del zip) y `feature/chat-inferencia-local` (PR #1): 45 ficheros, sin eliminaciones.
 - Sin métodos huérfanos entre los tocados: `QwenModelBridgeService`, `simulateWhatsAppIncoming`, `runAsyncAgentTaskLoop`, `setSimulatedTemperature`, `injectSimulatedLog` y `runTestInference` siguen llamados desde pantallas o el ViewModel.
 - Compatibilidad revisada: `taskPerformanceMetrics` y `groundingHistory` ya no tienen semilla inventada y **ninguna pantalla las consume** (sólo el espejo del ViewModel), así que vaciarlas no rompe la UI. `hardwareTelemetry` sí se consume en 8 pantallas: ahí los centinelas `-1`/`0` significan "sin medir" y el sondeo los rellena en ~5 s; eso queda **pendiente de ver en pantalla**.
+
+## Avance posterior dentro de la misma sesión (Fases 2, 4, 6 y 7)
+
+Verificado con ejecución en `tools/verify-offsdk` (**18 arneses, 478 PASS / 0 FAIL**, cada corrección con prueba de dientes):
+
+- **Fase 2 — validación de entrada:** `ClawEngine.sendChatMessage` no filtraba mensajes vacíos; un dictado en blanco publicaba un turno y lo enviaba al runtime. Ahora se rechaza con `[INPUT_REJECTED]` y sigue pasando un envío con adjunto y texto vacío.
+- **Fase 4 — turnos concurrentes:** no había serialización; dos envíos casi simultáneos se entrelazaban (el chat quedaba `USER,USER,JARVIS,JARVIS` y el segundo turno no veía la respuesta del primero). Protegido con `Mutex`; probado contando peticiones simultáneas en el servidor falso (`maxEnVuelo == 1`).
+- **Fase 4 — historial y persistencia:** el chat no se guardaba nunca. Añadido `ChatHistoryStore` (`PrefsChatHistoryStore`, últimos 60, codificación con `URLEncoder`) cableado en `ClawViewModel`; verificado a través del sistema de preferencias simulado, con textos que contienen el separador interno, `|`, saltos de línea, eñes y emojis.
+- **Fase 6 — integridad:** la instalación de modelos sólo comparaba el tamaño (`verifyFileHash` no se llamaba) y el mensaje "Archivo descartado" era mentira: el `.gguf` inválido se quedaba en la carpeta. Ahora se exige el SHA-256 declarado y se borra el archivo.
+- **Fase 7 — estado compartido:** el motor compartía un `SimpleDateFormat` entre la corutina del chat y los callbacks del stream (`Dispatchers.IO`); sustituido por un `ThreadLocal` (minSdk 24 no tiene `java.time`).
+
+## Escalera de verificación (Fase 8) — dónde se paró
+
+1. Inspección estática: hecha. 2. Compilación: **parcial** — kotlinc del IDE sobre las fuentes reales del módulo `app` (sin Compose/Android), no `assembleDebug`. 3. Pruebas: 18 arneses + la única JUnit del proyecto (ésta **sin ejecutar**: no hay Gradle). 4. Integración: el arnés levanta servidores HTTP falsos y reales. 5. **Emulador/dispositivo: no hecho** (sin SDK, adb, JDK 17 ni `gradle/wrapper`). 6. Inferencia real: **hecha contra Ollama 0.34.4 del host**, no dentro del proceso de la app.
