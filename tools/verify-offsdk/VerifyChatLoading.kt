@@ -299,6 +299,35 @@ fun main() = runBlocking {
     scope.cancel()
 
     println()
+    println("=== CL-8: un mensaje vacío no entra en el chat ni llega al runtime ===")
+    val vacio = SlowOllama(20)
+    val engineVacio = newEngine(vacio)
+    val mensajesAntes = engineVacio.chatMessages.value.size
+    engineVacio.sendChatMessage("   ", null, null, MobileActionEngine(Context()))
+    engineVacio.sendChatMessage("\n\t ", null, null, MobileActionEngine(Context()))
+    delay(120)
+    check("ningún mensaje vacío se publica en el chat",
+        engineVacio.chatMessages.value.size == mensajesAntes,
+        "antes=$mensajesAntes ahora=${engineVacio.chatMessages.value.size}")
+    check("ningún mensaje vacío se envía al runtime", vacio.chatCalls.isEmpty(),
+        "peticiones=${vacio.chatCalls.size}")
+    check("el rechazo queda registrado en consola con el destino que se salvó",
+        engineVacio.consoleLogs.value.any {
+            it.message.contains("[INPUT_REJECTED]") && it.message.contains(CONFIGURED_MODEL)
+        }, engineVacio.consoleLogs.value.last().message.take(160))
+    check("el estado de espera no se enciende para nada",
+        engineVacio.chatAwaitingRuntime.value == null, "${engineVacio.chatAwaitingRuntime.value}")
+
+    val conArchivo = SlowOllama(20)
+    val engineArchivo = newEngine(conArchivo)
+    engineArchivo.sendChatMessage("  ", attachedFileName = "captura.png", mobileActionEngine = MobileActionEngine(Context()))
+    delay(150)
+    check("un envío con archivo adjunto pero texto en blanco sí llega al modelo",
+        conArchivo.chatCalls.size == 1 && lastJarvis(engineArchivo).contains(REPLIES),
+        "peticiones=${conArchivo.chatCalls.size} respuesta=${lastJarvis(engineArchivo).take(40)}")
+    vacio.stop(); conArchivo.stop()
+
+    println()
     println("RESULTADO CARGA: $failures FAIL")
     if (failures > 0) throw AssertionError("$failures fallos en estado de carga del chat")
 }

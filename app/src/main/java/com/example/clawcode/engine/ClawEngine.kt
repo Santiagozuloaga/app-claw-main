@@ -161,6 +161,18 @@ class ClawEngine(
         attachedImageUri: String? = null,
         mobileActionEngine: MobileActionEngine
     ) {
+        // Único punto por el que pasan todas las rutas de envío (chat, voz, quick actions de
+        // Dashboard y Live). La pantalla ya filtra el botón, pero un dictado vacío o una llamada
+        // directa publicaba un turno en blanco y lo mandaba al runtime.
+        if (text.isBlank() && attachedFileName == null && attachedImageUri == null) {
+            appendConsoleLog(
+                "CHAT_INPUT",
+                "[INPUT_REJECTED] Mensaje vacío ('$text'): no se publicó en el chat ni se envió a " +
+                        "${_ollamaConfig.value.modelName} en ${_ollamaConfig.value.hostUrl}."
+            )
+            return
+        }
+
         val time = dateFormat.format(Date())
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
