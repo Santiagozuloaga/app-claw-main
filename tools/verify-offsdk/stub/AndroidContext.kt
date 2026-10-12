@@ -22,6 +22,11 @@ open class Context {
     open fun registerReceiver(receiver: Any?, filter: IntentFilter): Intent? = FakeSystemServices.batteryIntent
     open fun getSystemService(name: String): Any? = FakeSystemServices.activityManager
 
+    // Suficiente para AppConnectorManager: esAppInstalada() sólo necesita que getPackageInfo lance
+    // NameNotFoundException cuando el paquete no está, y startActivity() registra el Intent enviado.
+    open val packageManager: android.content.pm.PackageManager get() = android.content.pm.FakePackages.manager
+    open fun startActivity(intent: Intent) { FakeSystemServices.ultimIntent = intent }
+
     // Directorios reales de cara al código de la app: ModelStorage/ModelDownloadManager escriben
     // y leen ficheros de verdad, así que la descarga se puede verificar con bytes reales.
     val filesDir: java.io.File get() = FakeFileDirs.forContext(this)
@@ -54,10 +59,26 @@ object FakeFileDirs {
 
 /** android.content.Intent / IntentFilter mínimos; sólo llevan extras enteros. */
 class Intent(private val extras: Map<String, Int> = emptyMap()) {
+
+    constructor(action: String) : this(emptyMap()) {
+        this.action = action
+    }
+
+    var action: String? = null
+    var data: android.net.Uri? = null
+    var packageName: String? = null
+    var flags: Int = 0
+
     fun getIntExtra(name: String, defaultValue: Int): Int = extras[name] ?: defaultValue
+
+    fun setPackage(nombre: String) { packageName = nombre }
+
+    fun addFlags(f: Int) { flags = flags or f }
 
     companion object {
         const val ACTION_BATTERY_CHANGED = "android.intent.action.BATTERY_CHANGED"
+        const val ACTION_VIEW = "android.intent.action.VIEW"
+        const val FLAG_ACTIVITY_NEW_TASK = 0x10000000
     }
 }
 
@@ -67,6 +88,7 @@ class IntentFilter(@Suppress("UNUSED_PARAMETER") action: String)
 object FakeSystemServices {
 
     var batteryIntent: Intent? = null
+    var ultimIntent: Intent? = null
     val activityManager: ActivityManager = ActivityManager()
 
     fun setBattery(level: Int, scale: Int, temperatureTenths: Int) {
