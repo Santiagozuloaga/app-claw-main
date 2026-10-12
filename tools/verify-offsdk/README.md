@@ -14,7 +14,7 @@ servidor Ollama falso (`com.sun.net.httpserver`).
   `app/build.gradle.kts`). Para `verify.VerifyProjectTestsKt` añades `junit-4.13.2.jar` y
   `hamcrest-core-1.3.jar`, que es lo que permite ejecutar el JUnit del propio proyecto sin Gradle.
 
-Batería verificada en esta rama: **21 arneses, 505 asserts en verde**, cada hito con prueba de
+Batería verificada en esta rama: **21 arneses, 508 asserts en verde**, cada hito con prueba de
 no-vacuidad (sabotaje del código cubierto -> FAIL -> restauración idéntica -> PASS). Lo que este
 arnés **no** puede probar: nada que dependa de Compose (pantallas renderizadas) ni de un dispositivo
 — no hay SDK ni `gradle/wrapper` en la máquina de trabajo.

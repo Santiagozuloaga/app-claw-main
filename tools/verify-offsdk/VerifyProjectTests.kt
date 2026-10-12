@@ -41,7 +41,7 @@ fun main() {
         }
     })
 
-    val result = core.run(JarvisVoiceUnitTest::class.java)
+    val result = core.run(JarvisVoiceUnitTest::class.java, com.example.clawcode.ChatRealInferenceTest::class.java)
 
     for (name in started) if (name !in failed) println("  PASS  $name -> asserts del proyecto satisfechos")
 
