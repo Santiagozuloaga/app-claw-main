@@ -185,7 +185,10 @@ class ClawEngine(
         text: String,
         attachedFileName: String? = null,
         attachedImageUri: String? = null,
-        mobileActionEngine: MobileActionEngine
+        // Opcional porque sin él el turno no puede ejercitarse desde una prueba de JVM: el motor
+        // de acciones exige un Context de Android. Con null no se interpreta ni ejecuta ninguna
+        // intención del SO; el turno sigue yendo al runtime.
+        mobileActionEngine: MobileActionEngine? = null
     ) = chatTurnMutex.withLock {
         // Un turno por vez: dos envíos seguidos (doble toque, o botón + dictado) se entrelazaban,
         // el historial del segundo incluía la burbuja a medio escribir del primero y el estado
@@ -197,7 +200,7 @@ class ClawEngine(
         text: String,
         attachedFileName: String?,
         attachedImageUri: String?,
-        mobileActionEngine: MobileActionEngine
+        mobileActionEngine: MobileActionEngine?
     ) {
         // Único punto por el que pasan todas las rutas de envío (chat, voz, quick actions de
         // Dashboard y Live). La pantalla ya filtra el botón, pero un dictado vacío o una llamada
@@ -241,7 +244,8 @@ class ClawEngine(
         delay(300)
 
         // Try tool call matching
-        val (actionName, params) = mobileActionEngine.parseNaturalLanguageToFunctionCall(text)
+        val (actionName, params) = mobileActionEngine?.parseNaturalLanguageToFunctionCall(text)
+            ?: Pair("", emptyMap<String, String>())
         
         // Diagnostic trace log 2: Intent Resolution
         _consoleLogs.update {
@@ -253,7 +257,8 @@ class ClawEngine(
             )
         }
 
-        val (success, resultMsg) = mobileActionEngine.executeActionIntent(actionName, params)
+        val (success, resultMsg) = mobileActionEngine?.executeActionIntent(actionName, params)
+            ?: Pair(false, "Sin motor de acciones en esta ruta: ninguna intención del SO se interpretó ni ejecutó.")
 
         var finalActionName = actionName
         var finalResultMsg = resultMsg
@@ -436,7 +441,7 @@ class ClawEngine(
                     message = "[VOICE_TTS_TRIGGERED] Sintetizando salida de audio de voz (${_jarvisModfile.value.voiceStyle})"
                 )
             }
-            mobileActionEngine.speak(
+            mobileActionEngine?.speak(
                 text = jarvisResponseText,
                 voiceStyle = _jarvisModfile.value.voiceStyle,
                 pitchMultiplier = _jarvisModfile.value.pitchMultiplier,

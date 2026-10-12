@@ -14,14 +14,15 @@ import java.util.Collections
 
 /**
  * Contrato del chat con el runtime real, escrito como prueba unitaria del proyecto (JUnit 4, JVM
- * puro, sin Robolectric ni MockK). Corre por `executeQuickActionSummarizeLogs()`, que es la única
- * entrada pública que atraviesa `runLocalInference()` sin necesitar un `MobileActionEngine` — y ese
- * depende de un `Context` de Android, así que `sendChatMessage()` no se puede invocar desde una
- * prueba de JVM tal y como está firmado hoy.
+ * puro, sin Robolectric ni MockK). Para poder invocar `sendChatMessage()` desde aquí el motor de
+ * acciones del SO pasó a ser opcional (`mobileActionEngine: MobileActionEngine? = null`): antes
+ * era obligatorio y depende de un `Context`, así que la entrada real del chat no era ejecutable en
+ * una prueba de JVM. Con null no se interpreta ninguna intención y el turno sigue yendo al runtime.
  *
  * Lo que fija: que un turno sale de verdad por HTTP contra el runtime configurado, con streaming
- * activado, que lo publicado en el chat es el texto generado y no una plantilla, que hay exactamente
- * una burbuja por turno, y que sin runtime el fallo se declara en vez de rellenarse con invento.
+ * activado y el texto del usuario; que lo publicado es el texto generado y no una plantilla; que
+ * hay una sola burbuja por remitente por turno; que un mensaje vacío no sale a la red; y que sin
+ * runtime, o sin motor de acciones, nada se finge ejecutado.
  */
 class ChatRealInferenceTest {
 
@@ -109,5 +110,42 @@ class ChatRealInferenceTest {
         assertTrue("debe quedar explícito que el runtime no respondió",
             text.contains("runtime local no respondió") || text.contains("No se generó resumen"))
         assertFalse("sin runtime no puede aparecer texto de un modelo", text.contains("HOLA-DEL-MODELO"))
+    }
+
+    @Test
+    fun laEntradaRealDelChatInvocaAlModeloConElTextoDelUsuario() = runBlocking {
+        engine.sendChatMessage("dime hola", null, null)
+
+        assertEquals("debe salir exactamente una petición de inferencia", 1, requests.size)
+        assertTrue("el texto del usuario viaja en el payload", requests.first().contains("dime hola"))
+
+        val added = newBubbles()
+        assertEquals("el turno publica una sola burbuja de usuario", 1, added.count { it.sender == "USER" })
+        assertEquals("el turno publica una sola burbuja de respuesta", 1, added.count { it.sender == "JARVIS" })
+        assertTrue("la burbuja es lo que devolvió el runtime",
+            added.single { it.sender == "JARVIS" }.text.contains("HOLA-DEL-MODELO"))
+    }
+
+    @Test
+    fun unMensajeVacioNoSaleALaRedNiSePublica() = runBlocking {
+        engine.sendChatMessage("   ", null, null)
+
+        assertEquals("un dictado vacío no debe llegar al runtime", 0, requests.size)
+        assertTrue("tampoco publica turno", newBubbles().isEmpty())
+        assertTrue(
+            "el rechazo queda registrado",
+            engine.consoleLogs.value.any { it.message.contains("[INPUT_REJECTED]") }
+        )
+    }
+
+    @Test
+    fun sinMotorDeAccionesNoSeFingeUnaEjecuciónEnElDispositivo() = runBlocking {
+        engine.sendChatMessage("abre el calendario", null, null)
+
+        assertEquals("el turno se sigue atendiendo en el runtime", 1, requests.size)
+        val text = newBubbles().single { it.sender == "JARVIS" }.text
+        assertFalse("no puede declararse una acción del SO que no se ejecutó",
+            text.contains("Acción ejecutada en el dispositivo"))
+        assertTrue("y no se inventa otra cosa: es texto del modelo", text.contains("HOLA-DEL-MODELO"))
     }
 }
