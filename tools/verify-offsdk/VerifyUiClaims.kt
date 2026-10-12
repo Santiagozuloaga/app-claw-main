@@ -232,6 +232,19 @@ fun main() {
             }
         }
     }
+    println()
+    println("=== UI-6: la preferencia de procesamiento local no se presenta como un modo activo ===")
+    val activity = source("MainActivity.kt")
+    val panel = source("ui/screens/DashboardScreen.kt")
+    check("el cabecero ya no vende 'SAFE MODE (Local)' sin runtime detrás",
+        !activity.contains("\"SAFE MODE (Local)\"") && activity.contains("PREFERENCIA LOCAL SIN RUNTIME"),
+        "dice lo que hay")
+    check("la tarjeta del panel no anuncia 'LOCAL'/'HOST' sino el transporte real",
+        !Regex("\"LOCAL\"|\"HOST\"").containsMatchIn(panel) && panel.contains("SIN RUNTIME"),
+        "SIN RUNTIME / HTTP")
+    check("el estilo de aviso se conserva (no se eliminó la señalización del estado)",
+        activity.contains("isSafeMode"), "isSafeMode sigue gobernando el color")
+
     // Auto-prueba de la regla con frases que DE VERDAD estuvieron en el código: si el barrido no las
     // señala, su "0 sospechosos" no vale nada. Y no debe marcar las que ya se niegan, para que
     // corregir la mentira no consista en cegar la detección.
