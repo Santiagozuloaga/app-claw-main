@@ -1,0 +1,196 @@
+package verify
+
+import com.example.clawcode.core.storage.InMemoryOllamaConfigStore
+import com.example.clawcode.engine.ClawEngine
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
+import java.util.Collections
+import kotlinx.coroutines.runBlocking
+
+/**
+ * La interfaz todavía rotulaba capacidades que esta build no tiene: un feed de consola que
+ * anunciaba "Ruta NPU verificada" con 48 t/s inventados, unos botones Lite/Standard/Pro que
+ * escribían "Qwen 3.5 4-bit LiteRT" o "Gemma 7B" en el modfile, y tarjetas que decían que el
+ * motor operaba en "LiteRT Fallback". Importa más de lo que parece: `runtimeSnapshot()` mete
+ * `baseModel` en el prompt que se envía al modelo, así que se le declaraba un runtime falso y
+ * el modelo lo repetía. Aquí se comprueba el texto de las pantallas y, sobre todo, lo que
+ * realmente sale hacia el runtime tras seleccionar cada preset.
+ */
+
+private var failures = 0
+
+private fun check(name: String, condition: Boolean, detail: String) {
+    if (condition) println("  PASS  $name -> $detail")
+    else { failures++; println("  FAIL  $name -> $detail") }
+}
+
+private const val WEBHOOK = "https://api.openclaw.io/v1/whatsapp/webhook"
+private const val MODEL = "modelodepega:1"
+
+private val RUNTIME_FALSO = listOf("LiteRT", "Qwen 3.5", "Gemma 7B", "4-bit")
+
+/** Fuente real de la app, sin las líneas de comentario (los literales no se tocan). */
+private fun source(rel: String): String {
+    val candidates = listOf(
+        "../app-claw-main/app/src/main/java/com/example/clawcode/$rel",
+        "app-claw-main/app/src/main/java/com/example/clawcode/$rel"
+    )
+    val file = candidates.map { java.io.File(it) }.firstOrNull { it.isFile }
+        ?: error("no se encuentra la fuente real $rel")
+    return file.readText().lines().filterNot { it.trimStart().startsWith("//") }.joinToString("\n")
+}
+
+private class UiRecordingOllama {
+    val prompts = Collections.synchronizedList(mutableListOf<String>())
+
+    private fun reply(exchange: HttpExchange, body: String) {
+        val bytes = body.toByteArray()
+        exchange.responseHeaders.add("Content-Type", "application/json")
+        exchange.sendResponseHeaders(200, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+    }
+
+    val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+        createContext("/api/chat") { exchange ->
+            val body = exchange.requestBody.readBytes().decodeToString()
+            prompts += body
+            // El flag stream cambia la forma de responder: hay que respetarlo o el cliente
+            // interpretaría mal la contestación y la prueba fallaría por el arnés, no por la app.
+            val wantsStream = Regex(""""stream"\s*:\s*true""").containsMatchIn(body)
+            if (wantsStream) {
+                val chunks = listOf(
+                    """{"model":"modelodepega:1","message":{"role":"assistant","content":"OK-"},"done":false}""",
+                    """{"model":"modelodepega:1","message":{"role":"assistant","content":"DEL-MODELO"},"done":false}""",
+                    """{"model":"modelodepega:1","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","prompt_eval_count":40,"prompt_eval_duration":100000000,"eval_count":3,"eval_duration":100000000}"""
+                ).joinToString("\n")
+                reply(exchange, chunks)
+            } else {
+                reply(exchange, """{"model":"modelodepega:1","message":{"role":"assistant","content":"OK-DEL-MODELO"},"done":true,"done_reason":"stop","prompt_eval_count":40,"prompt_eval_duration":100000000,"eval_count":3,"eval_duration":100000000}""")
+            }
+        }
+        createContext("/api/tags") { exchange ->
+            reply(exchange, """{"models":[{"name":"modelodepega:1","size":1200000000,"details":{"quantization_level":"Q4_K_M"},"capabilities":["completion"]}]}""")
+        }
+        createContext("/api/ps") { exchange -> reply(exchange, """{"models":[]}""") }
+        start()
+    }
+
+    val baseUrl: String get() = "http://127.0.0.1:${server.address.port}"
+    fun stop() = server.stop(0)
+}
+
+/** Lee los rótulos que cada botón Lite/Standard/Pro escribe de verdad en el modfile. */
+private fun presetLabels(): List<Pair<String, String>> {
+    val lines = source("ui/screens/ConfigModfileScreen.kt").lines()
+    val found = mutableListOf<Pair<String, String>>()
+    for (i in lines.indices) {
+        val button = Regex("ModelOption\\(\"([^\"]+)\"").find(lines[i])?.groupValues?.get(1) ?: continue
+        val next = lines.getOrNull(i + 1).orEmpty()
+        // Sólo las filas que escriben un rótulo NUEVO en baseModel; las de voz/temperatura
+        // reenvían jarvisModfile.baseModel y no son un preset.
+        val marker = "updateJarvisModfile(jarvisModfile.agentName, \""
+        val start = next.indexOf(marker)
+        if (start < 0) continue
+        val from = start + marker.length
+        val close = next.indexOf('"', from)
+        if (close > from) found += button to next.substring(from, close)
+    }
+    return found
+}
+
+/** Reproduce el clasificador real de la pantalla: qué botón queda seleccionado según el rótulo. */
+private fun classify(label: String): String = when {
+    label.contains("Lite") -> "Lite"
+    label.contains("Pro") -> "Pro"
+    else -> "Standard"
+}
+
+/** Sólo los literales de string de una fuente: es lo que ve el usuario, no los identificadores. */
+private fun literalsOf(src: String): String =
+    Regex("\"([^\"]*)\"").findAll(src).joinToString("\n") { it.groupValues[1] }
+
+fun main() {
+    println("=== UI-1: el feed sintético de la consola deja de fingir mediciones ===")
+    val console = source("ui/components/DiagnosticConsole.kt")
+    val mentiras = listOf(
+        "Ruta NPU verificada",
+        "(48 t/s)",
+        "completada en 115ms",
+        "120MB de RAM liberados",
+        "CPU 24%",
+        "Batería 36°C",
+        "Webhook OpenClaw activo",
+        "Texto de documento de prueba analizado correctamente"
+    ).filter { console.contains(it) }
+    check("ningún evento sintético afirma una medición ni una ruta de inferencia",
+        mentiras.isEmpty(), mentiras.joinToString(", ").ifEmpty { "cero cifras inventadas" })
+    val eventos = Regex("Pair\\(\"SIMULATED_").findAll(console).count()
+    val honestos = Regex("\\[SIMULATION\\]\\[NO MEDIDO\\]").findAll(console).count()
+    check("el chip de simulación sigue existiendo (no se elimina funcionalidad)", eventos > 0,
+        "eventos=$eventos")
+    check("todos los eventos se declaran NO MEDIDOS", eventos == honestos,
+        "eventos=$eventos con aviso=$honestos")
+
+    println()
+    println("=== UI-2: los presets del modfile ya no se atribuyen un runtime ===")
+    val modfile = source("ui/screens/ConfigModfileScreen.kt")
+    val nombresFalsos = RUNTIME_FALSO.filter { literalsOf(modfile).contains(it) }
+    check("la pantalla de modfile no nombra modelos que la app no ejecuta",
+        nombresFalsos.isEmpty(), nombresFalsos.joinToString(", ").ifEmpty { "sin nombres de runtime" })
+    val etiquetas = presetLabels()
+    check("se leen los tres rótulos que la pantalla escribe realmente", etiquetas.size == 3,
+        etiquetas.joinToString { it.first })
+    check("cada preset conserva su propia tecla seleccionada",
+        etiquetas.isNotEmpty() && etiquetas.all { classify(it.second) == it.first },
+        etiquetas.joinToString { "${it.first}->${classify(it.second)}" })
+    val defecto = Regex("val baseModel: String = \"([^\"]+)\"")
+        .find(source("data/model/Models.kt"))?.groupValues?.get(1).orEmpty()
+    check("el rótulo de fábrica cae en Standard y no finge runtime",
+        classify(defecto) == "Standard" && RUNTIME_FALSO.none { defecto.contains(it) }, defecto)
+
+    println()
+    println("=== UI-3: lo que de verdad llega al runtime al elegir cada preset ===")
+    val fake = UiRecordingOllama()
+    val engine = ClawEngine(configStore = InMemoryOllamaConfigStore())
+    engine.updateOllamaConfig(fake.baseUrl, MODEL, WEBHOOK, false)
+    for ((button, label) in etiquetas) {
+        engine.updateJarvisModfile("CLAW", label, "Eres CLAW.", 0.7f, 0.9f, "claw", false)
+        runBlocking { engine.executeQuickActionAnalyzeCode() }
+        check("el preset '$button' viaja al runtime en el snapshot",
+            fake.prompts.size == etiquetas.indexOf(button to label) + 1 &&
+                fake.prompts.last().contains(label),
+            "peticiones=${fake.prompts.size}")
+    }
+    val juntos = fake.prompts.joinToString(" ")
+    fake.stop()
+    check("los tres presets produjeron tres turnos reales en el runtime",
+        fake.prompts.size == 3, "peticiones=${fake.prompts.size}")
+    check("el snapshot declara el runtime que sí existe",
+        juntos.contains("Runtime Ollama") && juntos.contains(MODEL), "host + modelo presentes")
+    val contaminacion = RUNTIME_FALSO.filter { juntos.contains(it) }
+    check("ningún turno le declara al modelo un runtime GGUF/LiteRT inexistente",
+        contaminacion.isEmpty(), contaminacion.joinToString(", ").ifEmpty { "prompt limpio" })
+
+    println()
+    println("=== UI-4: tarjetas que describían el modo de operación del motor ===")
+    val disk = source("ui/screens/DiskSpaceManagerScreen.kt")
+    check("ya no se afirma que el motor opera en 'LiteRT Fallback'",
+        !disk.contains("modo ultraligero LiteRT Fallback") && disk.contains("runtime HTTP"),
+        if (disk.contains("runtime HTTP")) "ahora dice runtime HTTP" else "falta la aclaración")
+    val designer = source("ui/screens/JarvisAgentDesignerScreen.kt")
+    check("el diseñador no promete provisionar ~4.2 GB de un modelo único",
+        !designer.contains("4.2 GB") && !designer.contains("Qwen 3.5 LiteRT"), "sin provisión inventada")
+    check("el diseñador declara que el APK no trae pesos y el runtime es configurable",
+        designer.contains("no trae pesos") && designer.contains("Ollama"), "copy honesto")
+    check("el botón ya no finge una descarga de 4.2 GB con ejecución NPU",
+        !literalsOf(designer).contains("Descargar CLAW Standard") &&
+            !literalsOf(designer).contains("ejecución local NPU") &&
+            !designer.contains("4200000"), "sin descarga ni pesos inventados")
+    check("el interruptor local se presenta como preferencia sin runtime, no como modo activo",
+        !modfile.contains("ConfigSwitchRow(\"Procesamiento Local\"") &&
+            modfile.contains("aún sin runtime local"), "etiqueta actualizada")
+
+    println()
+    println(if (failures == 0) "RESULTADO UI-CAPACIDADES: 0 FAIL" else "RESULTADO UI-CAPACIDADES: $failures FAIL")
+}

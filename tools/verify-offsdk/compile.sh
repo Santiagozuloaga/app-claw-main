@@ -60,6 +60,10 @@ SRC=(
   "$V/VerifyDownload.kt"
   "$V/VerifyChatHistory.kt"
   "$V/VerifyGrounding.kt"
+  "$V/VerifyUiClaims.kt"
+  # Prueba JUnit del propio proyecto: se ejecuta aquí porque no hay gradlew ni SDK.
+  "$V/../app-claw-main/app/src/test/java/com/example/clawcode/JarvisVoiceUnitTest.kt"
+  "$V/VerifyProjectTests.kt"
 )
 
 SRC_WIN=()
