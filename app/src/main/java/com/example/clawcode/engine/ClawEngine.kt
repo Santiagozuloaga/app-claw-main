@@ -1592,14 +1592,14 @@ class ClawEngine(
 
     private fun initialTools() = listOf(
         McpTool("tool-1", "Mobile_Action_Dispatcher", "Launches native Android Intents for Gmail, Notion, Calendar, Maps.", "MobileActions", true, 189, 4),
-        McpTool("tool-2", "OpenClaw_WhatsApp_Bridge", "Routes incoming WhatsApp webhooks to Qwen 3.5 Function Caller.", "Messaging", true, 312, 11),
+        McpTool("tool-2", "OpenClaw_WhatsApp_Bridge", "[NO CONECTADO] Ningún webhook de WhatsApp entra en esta build: la demo local no abre conexiones.", "Messaging", false, 312, 11),
         McpTool("tool-3", "Ollama_Qwen3_5_Connector", "Connects to local/remote Ollama REST API endpoints.", "AI Models", true, 94, 18),
-        McpTool("tool-4", "FunctionGemma_LiteRT_Fallback", "Runs 270M FunctionGemma on-device when offline.", "LiteRT", true, 42, 6),
+        McpTool("tool-4", "FunctionGemma_LiteRT_Fallback", "[NO DISPONIBLE] Ejecutar'a FunctionGemma 270M dentro del teléfono: esta build no carga ningún modelo en el proceso.", "LiteRT", false, 42, 6),
         McpTool("tool-5", "GitHub_MCP_Bridge", "Integración con repositorios, PRs, issues y ramas en GitHub.", "Integrations", true, 128, 8),
         McpTool("tool-6", "Notion_MCP_Connector", "Sincronización de páginas, bases de datos y notas en Notion.", "Integrations", true, 210, 12),
         McpTool("tool-7", "Gmail_MCP_Agent", "Búsqueda, lectura y redacción automática de correos en Gmail.", "Integrations", true, 345, 9),
         McpTool("tool-8", "Google_Drive_MCP_Storage", "Búsqueda y descarga de documentos y archivos en Google Drive.", "Integrations", true, 178, 15),
-        McpTool("tool-9", "Google_AI_Edge_Gallery_Bridge", "Integración con Google AI Edge Gallery y ejecución de Gemini Nano/Gemma en LiteRT.", "AI Edge", true, 560, 5)
+        McpTool("tool-9", "Google_AI_Edge_Gallery_Bridge", "[NO DISPONIBLE] Puente con Google AI Edge Gallery: no hay runtime en el dispositivo que ejecuta Gemini Nano/Gemma.", "AI Edge", false, 560, 5)
     )
 
     private fun initialConsoleLogs() = listOf(

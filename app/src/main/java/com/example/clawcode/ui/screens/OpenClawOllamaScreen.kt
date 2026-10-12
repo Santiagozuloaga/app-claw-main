@@ -102,7 +102,7 @@ fun OpenClawOllamaScreen(viewModel: ClawViewModel) {
                 Spacer(modifier = Modifier.height(6.dp))
 
                 Text(
-                    text = "• Modelos Locales On-Device (LiteRT-LM / FunctionGemma 270M): Ejecutan acciones móviles al instante sin internet (<100ms).\n" +
+                    text = "• Modelos Locales en el teléfono: NO disponibles en esta build (ninguna ruta carga pesos en el proceso); cada turno va al runtime HTTP configurado.\n" +
                            "• Modelos Remotos (Ollama Qwen 3.5 7B/14B): Procesan razonamiento complejo a través de OpenClaw WhatsApp Webhook.",
                     color = TextSecondary,
                     fontSize = 11.sp,

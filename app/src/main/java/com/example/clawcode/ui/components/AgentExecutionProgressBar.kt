@@ -136,7 +136,7 @@ fun AgentExecutionProgressBar(
                             modifier = Modifier.size(12.dp)
                         )
                         Text(
-                            text = if (estimatedCostUsd == 0.0) "100% NPU (Gratis)" else "\$${String.format("%.4f", estimatedCostUsd)}",
+                            text = if (estimatedCostUsd == 0.0) "sin acelerador en esta build" else "\$${String.format("%.4f", estimatedCostUsd)}",
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary
@@ -293,7 +293,7 @@ fun AgentExecutionProgressBar(
                         .padding(10.dp)
                 ) {
                     Text(
-                        text = "DESGLOSE DE CONSUMO & EJECUCIÓN (LITERART NPU)",
+                        text = "DESGLOSE DE CONSUMO Y EJECUCIÓN (SIN ACELERADOR EN ESTA BUILD)",
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
@@ -322,7 +322,7 @@ fun AgentExecutionProgressBar(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Eficiencia Térmica NPU:", fontSize = 11.sp, color = TextSecondary)
+                        Text("Eficiencia térmica (CPU, no NPU):", fontSize = 11.sp, color = TextSecondary)
                         Text("98.4% (Óptimo)", fontSize = 11.sp, color = NeonEmerald, fontFamily = FontFamily.Monospace)
                     }
 

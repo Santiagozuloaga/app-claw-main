@@ -192,5 +192,36 @@ fun main() {
             modfile.contains("aún sin runtime local"), "etiqueta actualizada")
 
     println()
+    println("=== UI-5: barrido global de rótulos que atribuyen ejecución a un acelerador inexistente ===")
+    // Heurística declarada: se mira sólo el texto de los literales de las pantallas (no
+    // identificadores), y un literal que nombre NPU/LiteRT/GGUF/on-device está bien SI carries una
+    // negación ("no ejecuta", "ninguna ruta", "sin runtime", "[NO MEDIDO]"). Es invariante de fuente:
+    // Compose no compila fuera del SDK, así que no hay comprobación visual.
+    val directorio = listOf(
+        java.io.File("../app-claw-main/app/src/main/java/com/example/clawcode"),
+        java.io.File("app-claw-main/app/src/main/java/com/example/clawcode")
+    ).firstOrNull { it.isDirectory } ?: error("no se encuentra el árbol de la app")
+    val negaciones = listOf("no ", "No ", "Ninguno", "ninguna", "sin ", "aún sin", "NO MEDIDO", "tampoco", "todavía falta")
+    val ofensores = mutableListOf<String>()
+    directorio.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { f ->
+        val sinComentarios = f.readText()
+            .replace(Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL), " ")
+            .lines().filterNot { it.trimStart().startsWith("//") }.joinToString("\n")
+        Regex("\"([^\"]{6,400})\"").findAll(sinComentarios).forEach { m ->
+            val literal = m.groupValues[1]
+            // \bNPU\b: "CHAT_INPUT" y "[INPUT_REJECTED]" contienen la secuencia NPU y no son una
+            // afirmación de acelerador. Y solo cuenta como presunción si además vende ejecución.
+            val acelerador = Regex("\\bNPU\\b|LiteRT|LITERART|GGUF|On-Device|on-device").containsMatchIn(literal)
+            val vendeEjecucion = Regex("ejecut|ejecuci|Ejecutan|\\bruns\\b|on-device|aceler|throttle|t[ée]rmic|eficienc|instante|sin internet|offline|PASSED").containsMatchIn(literal)
+            if (acelerador && vendeEjecucion && negaciones.none { literal.contains(it) }) {
+                ofensores += "${f.name}:${literal.take(90)}"
+            }
+        }
+    }
+    ofensores.distinct().sorted().take(12).forEach { println("        - $it") }
+    check("ningún rótulo de pantalla afirma ejecución en NPU/LiteRT/GGUF sin negarlo",
+        ofensores.isEmpty(), "${ofensores.distinct().size} literales sospechosos")
+
+    println()
     println(if (failures == 0) "RESULTADO UI-CAPACIDADES: 0 FAIL" else "RESULTADO UI-CAPACIDADES: $failures FAIL")
 }
