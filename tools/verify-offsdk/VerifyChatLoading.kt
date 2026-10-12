@@ -282,19 +282,40 @@ fun main() = runBlocking {
     vmScope.launch { vm.chatMessages.collect {} }
     vmScope.launch { vm.chatAwaitingRuntime.collect {} }
     vmRecorder.attach(vmScope, vm.chatAwaitingRuntime)
-    delay(300)
     vm.updateOllamaConfig(vmFake.baseUrl, CONFIGURED_MODEL, WEBHOOK, false)
+    // El espejo es stateIn(WhileSubscribed): con un delay() fijo la suscripción podía no estar viva
+    // todavía y la medición salía en cero. Se espera a que una emisión forzada se refleje de verdad.
+    val mirrorLive = awaitUntil(15_000) { vm.ollamaConfig.value.hostUrl == vmFake.baseUrl }
+
+    // Calienta hasta que el medidor vea una ventana de espera. Esto absorbe sólo la latencia de alta
+    // del colector: si el estado de carga no se publicara, los tres intentos se agotarían y la
+    // aserción fallaría, así que no convierte el defecto en un pase vacío.
+    var intentos = 0
+    while (vmRecorder.pendingWindows.isEmpty() && intentos < 3) {
+        intentos++
+        val beforeWarm = vm.chatMessages.value.count { it.sender == "JARVIS" }
+        vm.sendChatMessage("calentamiento $intentos")
+        awaitUntil(15_000) {
+            vm.chatMessages.value.count { it.sender == "JARVIS" } > beforeWarm &&
+                    vm.chatMessages.value.lastOrNull { it.sender == "JARVIS" }?.text?.contains(REPLIES) == true
+        }
+    }
+    check("el medidor del espejo está suscrito antes de medir",
+        mirrorLive && vmRecorder.pendingWindows.isNotEmpty(),
+        "espejo=$mirrorLive intentos=$intentos ventanas=${vmRecorder.pendingWindows.size}")
+
     vmRecorder.reset()
     val vmJarvisBefore = vm.chatMessages.value.count { it.sender == "JARVIS" }
     vm.sendChatMessage("hola vm")
     val replied = awaitUntil(15_000) {
-        vm.chatMessages.value.count { it.sender == "JARVIS" } > vmJarvisBefore
+        vm.chatMessages.value.count { it.sender == "JARVIS" } > vmJarvisBefore &&
+                vm.chatMessages.value.lastOrNull { it.sender == "JARVIS" }?.text?.contains(REPLIES) == true
     }
-    delay(200)
     check("el ViewModel publica el turno real del modelo", replied,
         sample(vm.chatMessages.value.lastOrNull { it.sender == "JARVIS" }?.text.orEmpty()))
-    check("el ViewModel expone el estado de carga que leería la UI",
-        vmRecorder.pendingWindows.isNotEmpty(), "ventanas=${vmRecorder.pendingWindows.size}")
+    val sawWindow = awaitUntil(15_000) { vmRecorder.pendingWindows.isNotEmpty() }
+    check("el ViewModel expone el estado de carga que leería la UI", sawWindow,
+        "ventanas=${vmRecorder.pendingWindows.size}")
     check("el espejo del ViewModel vuelve a reposo al acabar",
         vm.chatAwaitingRuntime.value == null, "final=${vm.chatAwaitingRuntime.value}")
     vmScope.cancel()
