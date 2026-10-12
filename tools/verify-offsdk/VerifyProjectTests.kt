@@ -19,6 +19,7 @@ fun main() {
     val core = JUnitCore()
     val started = mutableListOf<String>()
     val failed = mutableListOf<String>()
+    val skipped = mutableListOf<String>()
     var lastStarted: String? = null
 
     core.addListener(object : RunListener() {
@@ -34,19 +35,25 @@ fun main() {
             println("  FAIL  $name -> ${detalle.take(240)}")
         }
 
+        // Un assumeTrue() no es un fallo: es la prueba diciendo "este equipo no tiene el runtime".
+        // Contarlo como FAIL castigaría a una máquina sin Ollama por algo que no depende del repo.
         override fun testAssumptionFailure(failure: Failure) {
             val name = lastStarted ?: "test desconocido"
-            failed += name
-            println("  FAIL  $name -> suposición no cumplida: ${(failure.message ?: "").take(120)}")
+            skipped += name
+            println("  SKIP  $name -> ${failure.message?.take(180)}")
         }
     })
 
-    val result = core.run(JarvisVoiceUnitTest::class.java, com.example.clawcode.ChatRealInferenceTest::class.java)
+    val result = core.run(
+        JarvisVoiceUnitTest::class.java,
+        com.example.clawcode.ChatRealInferenceTest::class.java,
+        com.example.clawcode.RealOllamaIntegrationTest::class.java
+    )
 
-    for (name in started) if (name !in failed) println("  PASS  $name -> asserts del proyecto satisfechos")
+    for (name in started) if (name !in failed && name !in skipped) println("  PASS  $name -> asserts del proyecto satisfechos")
 
     println()
-    println("  tests ejecutados=${result.runCount}  fallos=${result.failureCount}  tiempo=${result.runTime}ms")
+    println("  tests ejecutados=${result.runCount}  fallos=${result.failureCount}  saltadas=${skipped.size}  tiempo=${result.runTime}ms")
     println()
     println(if (result.wasSuccessful()) "RESULTADO PRUEBAS-PROYECTO: 0 FAIL" else "RESULTADO PRUEBAS-PROYECTO: ${result.failureCount} FAIL")
 }
