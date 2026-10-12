@@ -9,7 +9,7 @@ compilado ni ejecutado en un dispositivo** porque en esta máquina no hay Androi
 
 | Pieza | Dónde | Versión comprobada |
 |---|---|---|
-| `adb` / platform-tools | `C:\Users\Admin\platform-tools\platform-tools\adb.exe` | 1.0.41 (37.0.1-15733141) |
+| `adb` / platform-tools | `<ruta_de_plataforma>\adb.exe` | 1.0.41 (37.0.1-15733141) |
 | Ollama en el PC | `http://127.0.0.1:11434` | 0.34.4, modelo local `qwen2.5:0.5b` (397 MB), escuchando **sólo** en 127.0.0.1 |
 | Kotlin CLI del IDE | `IntelliJ IDEA 2026.1.3/plugins/Kotlin/kotlinc` | 2.3.10 (usada por `tools/verify-offsdk`) |
 
