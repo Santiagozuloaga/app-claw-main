@@ -32,6 +32,16 @@ private fun check(name: String, condition: Boolean, detail: String) {
     else { failures++; println("  FAIL  $name -> $detail") }
 }
 
+/**
+ * Espera con tope a que el manager invoque onComplete. El estado terminal (INSTALLED / ERROR) se
+ * escribe en el StateFlow antes de notificar al llamador, así que leer el booleano justo después de
+ * ver el status competía con el callback y daba falsos FAIL intermitentes.
+ */
+private suspend fun awaitFlag(flag: java.util.concurrent.atomic.AtomicBoolean, capMs: Long = 5_000L) {
+    val until = System.currentTimeMillis() + capMs
+    while (!flag.get() && System.currentTimeMillis() < until) kotlinx.coroutines.delay(25)
+}
+
 private const val TOTAL_BYTES = 300_000
 
 /** Bytes deterministas: si el fichero final no coincide byte a byte, nadie descargó nada. */
@@ -168,8 +178,12 @@ fun main() = runBlocking {
     val mgrOk = ModelDownloadManager(storOk)
     val modOk = descriptor(srvOk.baseUrl, id = "m-hash-bueno").copy(sha256 = hashCorrecto)
     val okVerdadero = AtomicBoolean(false)
-    scope.launch { mgrOk.startOrResumeDownload(modOk, this) { ok -> okVerdadero.set(ok) } }
+    val callbackVerdadero = AtomicBoolean(false)
+    scope.launch { mgrOk.startOrResumeDownload(modOk, this) { ok -> okVerdadero.set(ok); callbackVerdadero.set(true) } }
     val snapOk = awaitStatus(mgrOk, modOk.id)
+    // El estado terminal se publica ANTES de que el manager invoque onComplete: sin esperar al
+    // callback, la aserción del booleano lee un valor todavía sin escribir.
+    awaitFlag(callbackVerdadero)
     check("con el hash correcto la instalación pasa", snapOk.status == DownloadStatus.INSTALLED && okVerdadero.get(),
         "status=${snapOk.status} ok=${okVerdadero.get()}")
     check("el fichero instalado sigue en su sitio", File(storOk.getModelFolder(modOk.id), "model.gguf").isFile,
@@ -182,8 +196,10 @@ fun main() = runBlocking {
     val modMalo = descriptor(srvMalo.baseUrl, id = "m-hash-malo")
         .copy(sha256 = "0".repeat(64))
     val okFalso = AtomicBoolean(true)
-    scope.launch { mgrMalo.startOrResumeDownload(modMalo, this) { ok -> okFalso.set(ok) } }
+    val callbackFalso = AtomicBoolean(false)
+    scope.launch { mgrMalo.startOrResumeDownload(modMalo, this) { ok -> okFalso.set(ok); callbackFalso.set(true) } }
     val snapMalo = awaitStatus(mgrMalo, modMalo.id)
+    awaitFlag(callbackFalso)
     check("un hash que no corresponde impide dar el modelo por instalado",
         snapMalo.status == DownloadStatus.ERROR && !okFalso.get(),
         "status=${snapMalo.status} ok=${okFalso.get()}")

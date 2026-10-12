@@ -107,8 +107,12 @@ fun main() = runBlocking {
     check("el progreso de 0.5 ocurre ANTES de consultar el modelo",
         halfProgressAt != 0L && fake.firstChatAt.get() != 0L && halfProgressAt < fake.firstChatAt.get(),
         "mitad=<${halfProgressAt}> chat=<${fake.firstChatAt.get()}>")
-    check("sin los delay() coreografiados, el turno dura lo que tarda el runtime",
-        elapsed in 700..8_000, "duración=${elapsed}ms")
+    // Relativo a lo que el propio runtime tardó: si la máquina está cargada, las dos cifras crecen
+    // juntas y la aserción no se vuelve intermitente. El límite alto sigue teniendo dientes porque
+    // los delay() coreografiados que se eliminaron sumaban ~5000 ms extra.
+    check("el turno espera al runtime sin duraciones de relleno",
+        elapsed >= fake.sleepMs && elapsed < fake.sleepMs + 3_000L,
+        "duración=${elapsed}ms, runtime=${fake.sleepMs}ms")
     check("la tarea termina COMPLETED con progreso 1.0",
         engine.tasks.value.first().status == TaskStatus.COMPLETED && engine.tasks.value.first().progress == 1.0f,
         "estado=${engine.tasks.value.first().status} progreso=${engine.tasks.value.first().progress}")
@@ -163,10 +167,23 @@ fun main() = runBlocking {
     val fake2 = AgentOllama(900)
     val engine2 = engineFor(fake2.baseUrl)
     val sawWaiting = Collections.synchronizedList(mutableListOf<String?>())
-    scope.launch { repeat(30) { sawWaiting.add(engine2.chatAwaitingRuntime.value); delay(60) } }
-    delay(100)
+    val sampling = java.util.concurrent.atomic.AtomicBoolean(true)
+    val cleared = java.util.concurrent.atomic.AtomicBoolean(false)
+    val sampler = scope.launch {
+        val until = System.currentTimeMillis() + 15_000L
+        while (sampling.get() && System.currentTimeMillis() < until) {
+            val state = engine2.chatAwaitingRuntime.value
+            sawWaiting.add(state)
+            if (state == null && sawWaiting.any { it != null }) cleared.set(true)
+            delay(40)
+        }
+    }
     engine2.runAsyncAgentTaskLoop("sube el brillo", MobileActionEngine(Context()))
-    delay(200)
+    // Se observa hasta que el estado se apague, con tope, en vez de dormir una cifra fijada a ojo.
+    val waitCap = System.currentTimeMillis() + 5_000L
+    while (!cleared.get() && System.currentTimeMillis() < waitCap) delay(50)
+    sampling.set(false)
+    sampler.cancel()
     check("mientras espera al modelo el bucle publica estado de carga",
         sawWaiting.count { it != null } >= 2, "muestras=${sawWaiting.count { it != null }}")
     check("y lo apaga al terminar", engine2.chatAwaitingRuntime.value == null,
