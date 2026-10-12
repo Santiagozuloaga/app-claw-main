@@ -69,14 +69,14 @@ fun ModelManagerScreen(viewModel: ClawViewModel) {
         ) {
             Column {
                 Text(
-                    text = "GESTOR DE MODELOS ON-DEVICE",
+                    text = "GESTOR DE MODELOS DESCARGABLES (sin runtime en el dispositivo)",
                     color = TextPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 1.sp
                 )
                 Text(
-                    text = "Google AI Edge Gallery (LiteRT) & Hugging Face (GGUF) On-Device",
+                    text = "Google AI Edge Gallery (LiteRT) & Hugging Face (GGUF): descarga; esta build no los ejecuta en el dispositivo",
                     color = TextMuted,
                     fontSize = 12.sp
                 )

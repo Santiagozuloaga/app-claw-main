@@ -110,6 +110,20 @@ private fun classify(label: String): String = when {
 private fun literalsOf(src: String): String =
     Regex("\"([^\"]*)\"").findAll(src).joinToString("\n") { it.groupValues[1] }
 
+/**
+ * Regla del barrido, extraída para poder auto-probarla: un literal presume un acelerador si nombra
+ * NPU/LiteRT/GGUF/on-device Y vende ejecución, salvo que lleve negación. `\bNPU\b` porque "INPUT"
+ * contiene la secuencia.
+ */
+private val NEGACIONES = listOf("no ejecuta", "no se ejecut", "no hay runtime", "no trae pesos", "no disponibles", "Ninguno", "ninguna ruta", "aún sin runtime", "sin acelerador", "sin runtime", "sin modelo local", "NO MEDIDO", "tampoco", "todavía falta", "no carga", "no hay modelo", "no NPU", "no dentro", "esta build no")
+
+private fun presumeAcelerador(literal: String): Boolean {
+    val acelerador = Regex("\\bNPU\\b|LiteRT|LITERART|GGUF|On-Device|on-device", RegexOption.IGNORE_CASE).containsMatchIn(literal)
+    // "ejecuc" además de "ejecut": ejecución lleva c, no t. Perder esa alternativa fue el punto ciego.
+    val vendeEjecucion = Regex("ejecut|ejecuc|\\bruns\\b|on-device|aceler|throttle|t[ée]rmic|eficienc|instante|sin internet|offline|passed|100 ?%", RegexOption.IGNORE_CASE).containsMatchIn(literal)
+    return acelerador && vendeEjecucion && NEGACIONES.none { literal.contains(it) }
+}
+
 fun main() {
     println("=== UI-1: el feed sintético de la consola deja de fingir mediciones ===")
     val console = source("ui/components/DiagnosticConsole.kt")
@@ -212,12 +226,38 @@ fun main() {
             // \bNPU\b: "CHAT_INPUT" y "[INPUT_REJECTED]" contienen la secuencia NPU y no son una
             // afirmación de acelerador. Y solo cuenta como presunción si además vende ejecución.
             val acelerador = Regex("\\bNPU\\b|LiteRT|LITERART|GGUF|On-Device|on-device").containsMatchIn(literal)
-            val vendeEjecucion = Regex("ejecut|ejecuci|Ejecutan|\\bruns\\b|on-device|aceler|throttle|t[ée]rmic|eficienc|instante|sin internet|offline|PASSED").containsMatchIn(literal)
-            if (acelerador && vendeEjecucion && negaciones.none { literal.contains(it) }) {
+            val vendeEjecucion = Regex("ejecut|ejecuci|Ejecutan|\\bruns\\b|on-device|aceler|throttle|t[ée]rmic|eficienc|instante|sin internet|offline|PASSED|100 ?%").containsMatchIn(literal)
+            if (presumeAcelerador(literal)) {
                 ofensores += "${f.name}:${literal.take(90)}"
             }
         }
     }
+    // Auto-prueba de la regla con frases que DE VERDAD estuvieron en el código: si el barrido no las
+    // señala, su "0 sospechosos" no vale nada. Y no debe marcar las que ya se niegan, para que
+    // corregir la mentira no consista en cegar la detección.
+    val mentirasHistoricas = listOf(
+        "Runs 270M FunctionGemma on-device when offline.",
+        "Integración con Google AI Edge Gallery y ejecución de Gemini Nano/Gemma en LiteRT.",
+        "100% NPU (Gratis)",
+        "DESGLOSE DE CONSUMO & EJECUCIÓN (LITERART NPU)",
+        "Eficiencia Térmica NPU:",
+        "NPU LiteRT Acceleration -> PASSED (0.42s)",
+        "Modelos Locales On-Device (LiteRT-LM / FunctionGemma 270M): Ejecutan acciones móviles al instante sin internet (<100ms)."
+    )
+    val noVistas = mentirasHistoricas.filterNot { presumeAcelerador(it) }
+    check("la regla señala las siete mentiras que hubo en el código", noVistas.isEmpty(),
+        if (noVistas.isEmpty()) "7 de 7 detectadas" else "no ve: ${noVistas.joinToString(" | ") { it.take(55) }}")
+    val textosHonestos = listOf(
+        "AICore presente en el dispositivo (esta build no ejecuta inferencia en él)",
+        "[SIMULATION][NO MEDIDO] Turno sintético de prueba: no se ejecutó ninguna inferencia ni se verificó ninguna ruta NPU",
+        "Para inferencia dentro del teléfono todavía falta un runtime local empaquetado: ninguna ruta de esta build carga GGUF ni LiteRT en el proceso.",
+        "Preferencia: procesar en el dispositivo (aún sin runtime local)",
+        "CHAT_INPUT"
+    )
+    val marcadosPorError = textosHonestos.filter { presumeAcelerador(it) }
+    check("y no marca los textos que se niegan a sí mismos", marcadosPorError.isEmpty(),
+        if (marcadosPorError.isEmpty()) "0 falsos positivos" else "marca: ${marcadosPorError.joinToString(" | ") { it.take(55) }}")
+
     ofensores.distinct().sorted().take(12).forEach { println("        - $it") }
     check("ningún rótulo de pantalla afirma ejecución en NPU/LiteRT/GGUF sin negarlo",
         ofensores.isEmpty(), "${ofensores.distinct().size} literales sospechosos")

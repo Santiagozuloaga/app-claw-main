@@ -92,7 +92,7 @@ fun OpenClawOllamaScreen(viewModel: ClawViewModel) {
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Arquitectura Híbrida On-Device & Remote",
+                        text = "Arquitectura actual: sólo runtime HTTP externo (no hay ejecución en el dispositivo)",
                         color = NeonPurple,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold
@@ -225,7 +225,7 @@ fun OpenClawOllamaScreen(viewModel: ClawViewModel) {
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Fallback a LiteRT-LM (Offline)",
+                        text = "Fallback a LiteRT-LM: NO disponible en esta build",
                         color = TextPrimary,
                         fontSize = 12.sp
                     )
