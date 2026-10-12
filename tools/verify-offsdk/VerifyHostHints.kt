@@ -115,5 +115,20 @@ fun main() {
         !eD.ollamaConfig.value.isConnected, "isConnected=${eD.ollamaConfig.value.isConnected}")
 
     println()
+    println("=== HH-6: la pista ofrece el túnel adb como vía sin recompilar ===")
+    val (eT, rT) = chatWith("http://192.168.20.30:11434", "Responde solo con la palabra DIEZ.")
+    check("el host LAN no local sigue explicando las dos condiciones",
+        rT.contains("network_security_config.xml") && rT.contains("OLLAMA_HOST"), sample(rT))
+    check("y añade el túnel por USB, que no exige recompilar ni abrir la LAN",
+        rT.contains("adb reverse tcp:11434 tcp:11434"), sample(rT))
+    val fuenteHint = java.io.File(
+        "../app-claw-main/app/src/main/java/com/example/clawcode/engine/ClawEngine.kt"
+    ).readLines().joinToString("\n") { it.substringBefore("//") }
+    check("la rama del host de fábrica también da las tres opciones, incluida adb reverse",
+        Regex("10\\.0\\.2\\.2[^\\n]{0,200}").containsMatchIn(fuenteHint) &&
+                fuenteHint.contains("tres opciones") && fuenteHint.contains("adb reverse tcp:11434"),
+        "hint de fábrica actualizado")
+
+    println()
     println(if (failures == 0) "RESULTADO HOSTHINTS: 0 FAIL" else "RESULTADO HOSTHINTS: $failures FAIL")
 }

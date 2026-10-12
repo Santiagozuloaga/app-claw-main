@@ -472,11 +472,13 @@ class ClawEngine(
         return when {
             hostUrl.contains("10.0.2.2") ->
                 "\n\nℹ️ El host '$hostUrl' sólo es alcanzable desde el emulador. " +
-                        "En un dispositivo físico tienes dos opciones: (a) ejecutar Ollama en el propio " +
-                        "teléfono y usar http://127.0.0.1:11434, que ya está autorizado; o (b) indicar en " +
+                        "En un dispositivo físico tienes tres opciones: (a) ejecutar Ollama en el propio " +
+                        "teléfono y usar http://127.0.0.1:11434, que ya está autorizado; (b) indicar en " +
                         "Ajustes Ollama la IP LAN del equipo que ejecuta Ollama (por ejemplo " +
                         "http://192.168.1.x:11434) y añadir esa IP a res/xml/network_security_config.xml, " +
-                        "porque Android bloquea el HTTP en claro a cualquier host no listado."
+                        "porque Android bloquea el HTTP en claro a cualquier host no listado; o (c) con el " +
+                        "teléfono por USB y adb instalado, sin recompilar y sin abrir el servicio a la red: " +
+                        "adb reverse tcp:11434 tcp:11434 y dejar el host en http://127.0.0.1:11434."
 
             host == "localhost" || host == "127.0.0.1" -> ""
 
@@ -491,7 +493,9 @@ class ClawEngine(
                         "porque Android bloquea el HTTP en claro hacia hosts no listados; (2) arrancar el " +
                         "Ollama remoto con OLLAMA_HOST=0.0.0.0:11434, porque de fábrica sólo escucha en " +
                         "127.0.0.1 y rechaza las conexiones desde otra máquina. La alternativa sin recompilar " +
-                        "es ejecutar Ollama en el propio teléfono con http://127.0.0.1:11434."
+                        "es ejecutar Ollama en el propio teléfono con http://127.0.0.1:11434, o dejar el " +
+                        "host en esa misma dirección con el teléfono por USB y adb reverse tcp:11434 " +
+                        "tcp:11434, que tunelea el puerto del equipo al dispositivo."
         }
     }
 
