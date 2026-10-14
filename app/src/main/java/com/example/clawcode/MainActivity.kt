@@ -83,6 +83,21 @@ fun MainAppScreen(viewModel: ClawViewModel) {
         }
     }
 
+    // El servicio de escucha no puede alcanzar el ViewModel, así que el comando dictado llega por
+    // este bus y aquí se convierte en un turno de chat normal, con su paso por el runtime.
+    DisposableEffect(viewModel) {
+        com.example.clawcode.service.BusVoz.onComando = { comando ->
+            viewModel.sendChatMessage(comando)
+        }
+        com.example.clawcode.service.BusVoz.onEstado = { estado ->
+            viewModel.registrarEstadoVoz(estado)
+        }
+        onDispose {
+            com.example.clawcode.service.BusVoz.onComando = null
+            com.example.clawcode.service.BusVoz.onEstado = null
+        }
+    }
+
     var currentTab by remember { mutableStateOf(initialTab) }
     var tabStack by remember { mutableStateOf(listOf(initialTab)) }
 

@@ -866,6 +866,11 @@ class ClawEngine(
         }
     }
 
+    /** El servicio de escucha vive fuera del motor: esto es su unico canal hacia la consola. */
+    fun registrarEstadoVoz(estado: String) {
+        appendConsoleLog("VOICE_CONTINUA", "[ESTADO] $estado")
+    }
+
     private fun appendConsoleLog(sender: String, message: String) {
         _consoleLogs.update {
             it + ConsoleLog(

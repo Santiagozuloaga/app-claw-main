@@ -308,6 +308,8 @@ class ClawViewModel(application: Application) : AndroidViewModel(application) {
         engine.addMemory(key, category, value)
     }
 
+    fun registrarEstadoVoz(estado: String) = engine.registrarEstadoVoz(estado)
+
     suspend fun sondaRuntime(hostUrl: String): Pair<Int, Long>? = engine.sondaRuntime(hostUrl)
 
     fun sendConsolePrompt(prompt: String) {
