@@ -3,6 +3,7 @@ package com.example.clawcode.widget
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
@@ -23,6 +24,19 @@ class ClawAppWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
+        /**
+         * Redibuja todas las instancias colocadas en el launcher. Lo invoca el consumidor del
+         * EventBus, no el sistema: sin esto el widget solo se actualiza cuando el launcher lo pide.
+         * Si el usuario no tiene ningun widget puesto, `ids` viene vacio y no se hace nada.
+         */
+        fun refrescarTodos(context: Context) {
+            val manager = AppWidgetManager.getInstance(context) ?: return
+            val ids = manager.getAppWidgetIds(ComponentName(context, ClawAppWidgetProvider::class.java))
+            for (appWidgetId in ids) {
+                updateAppWidget(context, manager, appWidgetId)
+            }
+        }
+
         fun updateAppWidget(
             context: Context,
             appWidgetManager: AppWidgetManager,

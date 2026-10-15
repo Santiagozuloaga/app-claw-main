@@ -1095,6 +1095,7 @@ class ClawEngine(
             )
             return false
         }
+        val modeloPrevio = _ollamaConfig.value.modelName
         _ollamaConfig.update {
             it.copy(
                 hostUrl = hostUrl,
@@ -1111,6 +1112,14 @@ class ClawEngine(
             )
         }
         configStore.save(_ollamaConfig.value)
+        // El widget muestra el modelo leyendolo de las preferencias, pero solo se redibuja cuando
+        // el sistema lo llama. Sin este evento el rotulo queda viejo hasta el siguiente ciclo de
+        // actualizacion del launcher, que puede ser media hora.
+        if (_ollamaConfig.value.modelName != modeloPrevio) {
+            com.example.clawcode.core.EventBus.tryPublish(
+                com.example.clawcode.core.AppEvent.ModelChanged(_ollamaConfig.value.modelName)
+            )
+        }
         return true
     }
 
