@@ -46,21 +46,18 @@ fun PermissionsScreen() {
     val context = LocalContext.current
     var refreshTrigger by remember { mutableStateOf(0) }
 
+    // Esta lista tiene que reflejar el manifiesto, no la ambición. Se cayeron Ubicación, Contactos,
+    // Calendario, Fotos/Multimedia, Acceso a Todos los Archivos, Sobre Otras Apps y Modificar
+    // Ajustes: la app no llama a ninguna API que los necesite, así que ofrecerlos era pedir un
+    // "CONCEDIDO" que no cambia lo que el agente puede hacer.
     val runtimePermissions = listOf(
         PermissionItem("Micrófono", Manifest.permission.RECORD_AUDIO, "Interacción", "Escuchar comandos de voz y activar el asistente con palabra clave.", Icons.Default.Mic),
         PermissionItem("Cámara", Manifest.permission.CAMERA, "Interacción", "Captura de fotografías y análisis visual del entorno.", Icons.Default.CameraAlt),
-        PermissionItem("Ubicación Precisa", Manifest.permission.ACCESS_FINE_LOCATION, "Entorno", "Clima local, navegación, rutas y recordatorios contextuales.", Icons.Default.LocationOn),
-        PermissionItem("Notificaciones", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.POST_NOTIFICATIONS else "android.permission.POST_NOTIFICATIONS", "Alertas", "Avisos en segundo plano de tareas asíncronas completadas.", Icons.Default.Notifications),
-        PermissionItem("Contactos", Manifest.permission.READ_CONTACTS, "Productividad", "Reconocimiento de nombres para llamadas y mensajes.", Icons.Default.Contacts),
-        PermissionItem("Calendario", Manifest.permission.READ_CALENDAR, "Productividad", "Lectura y programación de eventos y recordatorios diarios.", Icons.Default.CalendarToday),
-        PermissionItem("Fotos y Multimedia", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE, "Archivos", "Procesamiento de archivos y medios locales.", Icons.Default.Folder)
+        PermissionItem("Notificaciones", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.POST_NOTIFICATIONS else "android.permission.POST_NOTIFICATIONS", "Alertas", "Avisos en segundo plano de tareas asíncronas completadas.", Icons.Default.Notifications)
     )
 
     val specialPermissions = listOf(
-        PermissionItem("Acceso a Todos los Archivos", "MANAGE_EXTERNAL_STORAGE", "Especiales", "Lectura y análisis de cualquier archivo o documento en el almacenamiento interno.", Icons.Default.SdCard, isSpecial = true),
-        PermissionItem("Mostrar Sobre Otras Apps", "SYSTEM_ALERT_WINDOW", "Especiales", "Desplegar ventanas flotantes e interfaces del agente sobre cualquier app.", Icons.Default.Layers, isSpecial = true),
-        PermissionItem("Ajustes de Batería Sin Restricciones", "IGNORE_BATTERY_OPTIMIZATIONS", "Segundo Plano", "Evita que Android congele o detenga al agente en segundo plano.", Icons.Default.BatteryChargingFull, isSpecial = true),
-        PermissionItem("Modificar Ajustes del Sistema", "WRITE_SETTINGS", "Automatización", "Alterar brillo, perfiles de sonido o conexiones automáticamente.", Icons.Default.Settings, isSpecial = true)
+        PermissionItem("Ajustes de Batería Sin Restricciones", "IGNORE_BATTERY_OPTIMIZATIONS", "Segundo Plano", "Evita que Android congele o detenga al agente en segundo plano.", Icons.Default.BatteryChargingFull, isSpecial = true)
     )
 
     val launcher = rememberLauncherForActivityResult(
@@ -75,11 +72,6 @@ fun PermissionsScreen() {
     fun permissionState(key: String, isSpecial: Boolean): Boolean? {
         if (isSpecial) {
             return when (key) {
-                // Sólo existe desde API 30 (R); antes no se puede conceder ni comprobar.
-                "MANAGE_EXTERNAL_STORAGE" ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else null
-                "SYSTEM_ALERT_WINDOW" -> Settings.canDrawOverlays(context)
-                "WRITE_SETTINGS" -> Settings.System.canWrite(context)
                 // Pregunta real al PowerManager: ¿está el paquete exento de la optimización?
                 "IGNORE_BATTERY_OPTIMIZATIONS" -> {
                     val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -314,11 +306,6 @@ fun PermissionCard(item: PermissionItem, isGranted: Boolean?, onRequest: () -> U
 fun openSpecialSettings(context: Context, key: String) {
     try {
         val intent = when (key) {
-            "MANAGE_EXTERNAL_STORAGE" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))
-            } else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
-            "SYSTEM_ALERT_WINDOW" -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-            "WRITE_SETTINGS" -> Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))
             "IGNORE_BATTERY_OPTIMIZATIONS" -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
             else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
         }
