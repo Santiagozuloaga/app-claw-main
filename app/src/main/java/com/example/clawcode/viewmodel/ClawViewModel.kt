@@ -20,6 +20,11 @@ class ClawViewModel(application: Application) : AndroidViewModel(application) {
     )
     val mobileActionEngine = MobileActionEngine(application.applicationContext)
 
+    // Bóveda de memoria en disco. Room bloquea durante la llamada, así que este ViewModel es el
+    // único que la toca y siempre desde Dispatchers.IO: el motor no persiste por su cuenta, porque
+    // addMemory() se invoca desde el hilo de la interfaz.
+    private val memoryStore = com.example.clawcode.core.memory.memoryStorePara(application)
+
     val tasks = engine.tasks.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -123,6 +128,33 @@ class ClawViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        // 1) Cargar la bóveda guardada. Si la lectura falla se informa en consola: sin eso, la
+        // pantalla mostraría "Bóveda vacía" y eso se leería como "no había nada guardado".
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                engine.hidratarMemoria(memoryStore.load())
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                engine.informarFalloCargaMemoria(error.message ?: error.javaClass.simpleName)
+            }
+        }
+
+        // 2) Guardar cada vez que cambia la bóveda (añadir, compactar). El collector corre en IO
+        // porque el adaptador de Room bloquea. Se suscribe después de la carga, así que el primer
+        // evento suele reescribir lo recién leído: es inocuo y mantiene un único camino de escritura.
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            engine.memories.collect { actuales ->
+                try {
+                    memoryStore.saveAll(actuales)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    engine.informarFalloGuardadoMemoria(error.message ?: error.javaClass.simpleName)
+                }
+            }
+        }
+
         // Start periodic telemetry updates
         viewModelScope.launch {
             while (isActive) {
@@ -272,9 +304,15 @@ class ClawViewModel(application: Application) : AndroidViewModel(application) {
         return Pair(actionName, result)
     }
 
-    fun updateOllamaConfig(hostUrl: String, modelName: String, webhookUrl: String, useFallback: Boolean) {
-        engine.updateOllamaConfig(hostUrl, modelName, webhookUrl, useFallback)
-    }
+    fun updateOllamaConfig(
+        hostUrl: String,
+        modelName: String,
+        webhookUrl: String,
+        useFallback: Boolean,
+        proveedor: String? = null,
+        apiKey: String? = null
+    ): Boolean =
+        engine.updateOllamaConfig(hostUrl, modelName, webhookUrl, useFallback, proveedor, apiKey)
 
     fun simulateWhatsAppIncoming(phoneName: String, messageText: String) {
         viewModelScope.launch {

@@ -174,8 +174,10 @@ fun main() {
     println()
     println("=== AR-5: MobileActionEngine ya no informa éxito simulado (invariante sobre la fuente) ===")
     val candidatePaths = listOf(
-        "../app-claw-main/app/src/main/java/com/example/clawcode/engine/MobileActionEngine.kt",
-        "app-claw-main/app/src/main/java/com/example/clawcode/engine/MobileActionEngine.kt"
+        // Dos layouts posibles: el arnés versionado dentro del repo y la copia de trabajo en la
+        // raiz del espacio. Probar los dos evita que un "FAIL" signifique en realidad "mal situado".
+        "../../app/src/main/java/com/example/clawcode/engine/MobileActionEngine.kt",
+        "../app-claw-main/app/src/main/java/com/example/clawcode/engine/MobileActionEngine.kt"
     )
     val engineFile = candidatePaths.map { java.io.File(it) }.firstOrNull { it.isFile }
     check("se puede leer el fichero real de la app", engineFile != null, candidatePaths.joinToString(" "))

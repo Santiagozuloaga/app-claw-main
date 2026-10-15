@@ -13,7 +13,11 @@ import java.text.SimpleDateFormat
 import java.util.*
 
 class ClawEngine(
-    private val ollamaClient: OllamaClient = OllamaClient(),
+    // El tipo es el puerto, no la clase concreta: hasta ahora el motor dependía de `OllamaClient`
+    // en siete sitios y no había por donde enchufar otro cerebro. Este sigue siendo el proveedor
+    // que se usa cuando la config dice "ollama" (y el que inyectan los arneses JVM con su
+    // servidor falso en localhost); los demás se resuelven en [cerebroActivo].
+    private val ollamaClient: ProveedorInferencia = OllamaClient(),
     private val configStore: com.example.clawcode.core.storage.OllamaConfigStore =
         com.example.clawcode.core.storage.InMemoryOllamaConfigStore(),
     private val chatStore: com.example.clawcode.core.storage.ChatHistoryStore? = null
@@ -408,7 +412,7 @@ class ClawEngine(
                         // La tarjeta "Tokens" pasa a mostrar el contexto que el runtime declara en
                         // /api/ps, consultado una sola vez, en lugar del 16384 de fábrica.
                         val huella = runCatching {
-                            ollamaClient.loadedModelFootprint(_ollamaConfig.value.hostUrl, reply.model).getOrNull()
+                            cerebroActivo().loadedModelFootprint(_ollamaConfig.value.hostUrl, reply.model).getOrNull()
                         }.getOrNull()
                         if (huella != null && huella.contextLength > 0) {
                             _hardwareTelemetry.update { it.copy(totalContextTokens = huella.contextLength) }
@@ -605,14 +609,14 @@ class ClawEngine(
         // mostrando "esperando" sobre un turno ya terminado.
         _chatAwaitingRuntime.value = "Consultando '${config.modelName}' en ${config.hostUrl}"
         try {
-            val firstAttempt = ollamaClient.chat(buildRequest(config.hostUrl, config.modelName), onToken)
+            val firstAttempt = cerebroActivo().chat(buildRequest(config.hostUrl, config.modelName), onToken)
             if (firstAttempt.isSuccess) return firstAttempt
 
             val failureMessage = firstAttempt.exceptionOrNull()?.message.orEmpty()
 
             // El servidor responde pero no conoce el modelo configurado.
             if (failureMessage.contains("not found", ignoreCase = true)) {
-                val resolvedModel = ollamaClient.listCompletionModels(config.hostUrl)
+                val resolvedModel = cerebroActivo().listCompletionModels(config.hostUrl)
                     .getOrNull()
                     ?.firstOrNull { !it.isCloudStub }
                     ?.name
@@ -620,7 +624,7 @@ class ClawEngine(
 
                 logModelResolution(config, resolvedModel)
 
-                val retryAttempt = ollamaClient.chat(buildRequest(config.hostUrl, resolvedModel), onToken)
+                val retryAttempt = cerebroActivo().chat(buildRequest(config.hostUrl, resolvedModel), onToken)
                 if (retryAttempt.isSuccess) {
                     // Se fija el modelo que de verdad responde para no repetir la resolución
                     // en cada mensaje ni perderla al reiniciar la app.
@@ -664,6 +668,10 @@ class ClawEngine(
         onToken: ((String) -> Unit)? = null
     ): Result<OllamaChatReply>? {
         if (configuredHost != FACTORY_HOST) return null
+        // Auto-descubrir hosts locales es una propiedad de Ollama en esta maquina (candidatos
+        // 127.0.0.1). Con otro proveedor la URL la escribio el usuario en Ajustes: sondear
+        // candidatos y quedarse con el primero seria reescribirle su configuracion.
+        if (_ollamaConfig.value.proveedor != OllamaConfig.PROVEEDOR_OLLAMA) return null
 
         for (candidate in RUNTIME_HOST_CANDIDATES) {
             val model = hostProbeClient.listCompletionModels(candidate)
@@ -847,7 +855,7 @@ class ClawEngine(
      */
     suspend fun sondaRuntime(hostUrl: String = _ollamaConfig.value.hostUrl): Pair<Int, Long>? {
         val inicio = System.currentTimeMillis()
-        val modelos = runCatching { ollamaClient.listCompletionModels(hostUrl).getOrNull() }.getOrNull()
+        val modelos = runCatching { cerebroActivo().listCompletionModels(hostUrl).getOrNull() }.getOrNull()
         val medidoMs = System.currentTimeMillis() - inicio
         return if (modelos == null) {
             _ollamaConfig.update { it.copy(isConnected = false) }
@@ -1063,16 +1071,47 @@ class ClawEngine(
         )
     }
 
-    fun updateOllamaConfig(hostUrl: String, modelName: String, webhookUrl: String, useFallback: Boolean) {
+    /**
+     * Guarda la configuracion de inferencia. `proveedor` y `apiKey` son opcionales para no romper
+     * a quien solo queria cambiar el host.
+     *
+     * Devuelve false si el proveedor pedido no existe: la interfaz necesita poder decir "no se
+     * guardo" en vez de mostrar el valor que el usuario escribio y seguir hablando con el viejo.
+     */
+    fun updateOllamaConfig(
+        hostUrl: String,
+        modelName: String,
+        webhookUrl: String,
+        useFallback: Boolean,
+        proveedor: String? = null,
+        apiKey: String? = null
+    ): Boolean {
+        if (proveedor != null && !OllamaConfig.esProveedorValido(proveedor)) {
+            appendConsoleLog(
+                "CONFIG",
+                "[NO GUARDADO] Proveedor '$proveedor' no existe en esta build. Los validos son " +
+                        "${OllamaConfig.PROVEEDORES.joinToString()}. Se conserva " +
+                        "'${_ollamaConfig.value.proveedor}'."
+            )
+            return false
+        }
         _ollamaConfig.update {
             it.copy(
                 hostUrl = hostUrl,
                 modelName = modelName,
                 openClawWebhookUrl = webhookUrl,
-                useOnDeviceLiteRTFallback = useFallback
+                useOnDeviceLiteRTFallback = useFallback,
+                proveedor = proveedor ?: it.proveedor,
+                // Una clave vacia es valida (muchos endpoints locales no autentican), asi que
+                // solo se pisa cuando el llamador dijo explicitamente cual quiere.
+                apiKey = apiKey ?: it.apiKey,
+                // Cambiar de proveedor invalida cualquier "conectado" anterior: la medicion
+                // corresponde al backend viejo, no a este.
+                isConnected = if (proveedor != null && proveedor != it.proveedor) false else it.isConnected
             )
         }
         configStore.save(_ollamaConfig.value)
+        return true
     }
 
     suspend fun simulateWhatsAppIncoming(
@@ -1284,16 +1323,124 @@ class ClawEngine(
     }
 
     suspend fun compactMemory() {
-        // No hay backend de resumen: esto dormia 1,2 s y multiplicaba el conteo por 0,45, creando
-        // el numero de un ahorro que ningun texto reflejaba. Se reporta lo que pasa de verdad.
+        // Antes esto dormía 1,2 s y multiplicaba el conteo por 0,45: publicaba un ahorro que ningún
+        // texto reflejaba. Ahora llama de verdad al proveedor configurado y, si no responde, no
+        // toca la bóveda y dice por qué.
+        val pendientes = _memories.value.filterNot { it.isCompacted }
+        if (pendientes.size < 2) {
+            _isCompacting.value = true
+            appendConsoleLog(
+                "MEMORY_COMPACT",
+                "[NADA QUE HACER] Hay ${_memories.value.size} entradas (${pendientes.size} sin " +
+                    "compactar). Compactar necesita al menos dos entradas que resumir; no se ha " +
+                    "llamado a ningún modelo y nada cambió."
+            )
+            _isCompacting.value = false
+            return
+        }
+
         _isCompacting.value = true
+        val config = _ollamaConfig.value
+        val original = pendientes.sumOf { it.tokenCount }
+        val textoPendiente = pendientes.joinToString("\n") { "${it.key}: ${it.value}" }
+
+        val resumen = cerebroActivo().chat(
+            OllamaChatRequest(
+                hostUrl = config.hostUrl,
+                model = config.modelName,
+                systemPrompt = "Resume en un solo párrafo en español las notas de memoria que se " +
+                    "te den. No añadas información que no esté en ellas.",
+                history = emptyList(),
+                userText = textoPendiente,
+                temperature = 0.2f,
+                topP = _jarvisModfile.value.topP,
+                stopTokens = listOf("[/INST]"),
+                maxTokens = 256
+            )
+        )
+
+        if (resumen.isFailure) {
+            appendConsoleLog(
+                "MEMORY_COMPACT",
+                "[FALLIDA] El proveedor '${cerebroActivo().nombre}' no respondió: " +
+                    "${resumen.exceptionOrNull()?.message}. Las ${pendientes.size} entradas siguen " +
+                    "con su texto y su conteo original ($original tokens); no se liberó nada."
+            )
+            _isCompacting.value = false
+            return
+        }
+
+        val textoResumen = resumen.getOrNull()?.text?.trim().orEmpty()
+        if (textoResumen.isEmpty()) {
+            appendConsoleLog(
+                "MEMORY_COMPACT",
+                "[FALLIDA] El proveedor devolvió un resumen vacío; la bóveda no se modificó " +
+                    "($original tokens siguen en ${pendientes.size} entradas)."
+            )
+            _isCompacting.value = false
+            return
+        }
+
+        // El resumen entra como una entrada marcada isCompacted y las originales salen de la
+        // bóveda: así el ahorro se puede leer, no sólo contarlo.
+        val compactada = MemoryItem(
+            id = "mem-" + UUID.randomUUID().toString().take(6),
+            key = "resumen-memoria",
+            category = "Core",
+            value = textoResumen,
+            tokenCount = (textoResumen.length / 4).coerceAtLeast(1),
+            isCompacted = true,
+            updatedAt = horaLocal()
+        )
+        _memories.update { lista ->
+            lista.filterNot { it.id in pendientes.map { p -> p.id } } + compactada
+        }
+        recalculateStats()
         appendConsoleLog(
             "MEMORY_COMPACT",
-            "[NO EJECUTADA] Compactar memoria necesita un modelo que resuma el texto guardado y esta " +
-                "build no lo llama. Los ${_memories.value.size} elementos conservan su contenido y su " +
-                "conteo original; no se ha liberado nada."
+            "[HECHO] ${pendientes.size} entradas resumidas por '${cerebroActivo().nombre}' en 1. " +
+                "Tokens: $original -> ${stats.value.totalMemoryTokens} (recalculados sobre el texto " +
+                "guardado, no multiplicados)."
         )
         _isCompacting.value = false
+    }
+
+    /**
+     * Carga la bóveda guardada en disco. La semilla de fábrica está vacía
+     * (`initialMemories() = emptyList()`), así que "todavía no se tocó nada" es exactamente
+     * "la lista está vacía": si el usuario añadió algo mientras el disco cargaba, esa escritura
+     * manda y la hidratación se aparta en vez de pisarla o de duplicarla.
+     */
+    fun hidratarMemoria(guardadas: List<MemoryItem>) {
+        if (guardadas.isEmpty() || _memories.value.isNotEmpty()) return
+        _memories.value = guardadas
+        recalculateStats()
+    }
+
+    /**
+     * Un fallo leyendo la bóveda del disco tiene que verse: si se traga en silencio, la pantalla
+     * muestra "Bóveda vacía" y el usuario lee "no había nada guardado" cuando en realidad la
+     * lectura falló. Aquí no se borra nada del disco.
+     */
+    fun informarFalloCargaMemoria(causa: String) {
+        appendConsoleLog(
+            "MEMORY_LOAD",
+            "[FALLO] No se pudo leer la bóveda guardada: $causa. La sesión sigue en memoria; no se " +
+                "borró nada del disco."
+        )
+    }
+
+    /**
+     * Lo mismo para el writing: si la bóveda no se guarda, el usuario tiene que saber que lo que
+     * ve en pantalla no va a seguir ahí al reiniciar. Sin esto, "guardar" vuelve a significar
+     * "supuestamente".
+     */
+    fun informarFalloGuardadoMemoria(causa: String) {
+        appendConsoleLog(
+            "MEMORY_SAVE",
+            "[FALLO] No se pudo guardar la bóveda (${_memories.value.size} entradas): $causa. Lo que " +
+                "estás viendo está sólo en memoria y se perderá al cerrar la app."
+        )
     }
 
     fun addMemory(key: String, category: String, value: String) {
@@ -1361,7 +1508,7 @@ class ClawEngine(
     private suspend fun runBridgeTurnProbe(): String {
         val config = _ollamaConfig.value
         val modfile = _jarvisModfile.value
-        val result = ollamaClient.chat(
+        val result = cerebroActivo().chat(
             OllamaChatRequest(
                 hostUrl = config.hostUrl,
                 model = config.modelName,
@@ -1623,6 +1770,47 @@ class ClawEngine(
 
     /** Cliente de timeouts cortos: sólo sondea, nunca debe bloquear el chat. */
     private val hostProbeClient = OllamaClient(connectTimeoutSeconds = 2, readTimeoutSeconds = 8)
+
+    // Caché del proveedor no-Ollama. La clave incluye la apiKey a propósito: si se guardara sólo
+    // por nombre de proveedor, cambiar la clave en Ajustes dejaría usando un cliente construido
+    // con la credencial vieja, que es el tipo de fallo que se manifiesta como 401 intermitente.
+    @Volatile
+    private var cerebroAlterno: ProveedorInferencia? = null
+
+    @Volatile
+    private var cerebroAlternoClave: String? = null
+
+    /**
+     * Qué backend sirve cada turno, según `config.proveedor`.
+     *
+     * Ninguna decisión de este método puede inventarse una capacidad: si la config pide
+     * "openai-compatible" se construye ese cliente y ya está, y si pide cualquier otra cadena
+     * (un valor viejo, editado a mano) se usa el de fábrica en vez de adivinar un proveedor.
+     */
+    private fun cerebroActivo(): ProveedorInferencia {
+        val config = _ollamaConfig.value
+        if (config.proveedor != OllamaConfig.PROVEEDOR_OPENAI) return ollamaClient
+
+        val clave = config.proveedor + "|" + config.hostUrl + "|" + config.apiKey
+        cerebroAlterno?.let { if (cerebroAlternoClave == clave) return it }
+        return synchronized(this) {
+            cerebroAlterno?.let { if (cerebroAlternoClave == clave) return it }
+            val nuevo = OpenAiCompatibleClient(
+                apiKey = config.apiKey,
+                connectTimeoutSeconds = 10,
+                readTimeoutSeconds = 240
+            )
+            cerebroAlterno = nuevo
+            cerebroAlternoClave = clave
+            nuevo
+        }
+    }
+
+    /**
+     * Nombre del backend en curso, para la consola y la UI. Se pide al proveedor real, no se
+     * deduce de la config: si el proveedor devolviera otro nombre, la interfaz lo diría.
+     */
+    fun nombreProveedorActivo(): String = cerebroActivo().nombre
 
     private companion object {
         const val HISTORY_MESSAGES_FOR_CONTEXT = 10

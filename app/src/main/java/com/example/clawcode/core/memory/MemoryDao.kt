@@ -1,19 +1,20 @@
 package com.example.clawcode.core.memory
 
 import androidx.room.Dao
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import kotlinx.coroutines.flow.Flow
+import androidx.room.Upsert
 
 @Dao
 interface MemoryDao {
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun savePreference(memory: MemoryEntity)
 
-    @Query("SELECT value FROM memory_table WHERE `key` = :key")
-    suspend fun getPreference(key: String): String?
+    @Upsert
+    suspend fun upsertAll(items: List<MemoryEntity>)
 
-    @Query("SELECT * FROM memory_table")
-    fun getAllPreferences(): Flow<List<MemoryEntity>>
+    @Query("SELECT * FROM memory_table ORDER BY orden ASC")
+    suspend fun allOrdenadas(): List<MemoryEntity>
+
+    // La bóveda se reemplaza entera en cada guardado, así que lo que ya no está en memoria tiene
+    // que desaparecer de la tabla; sin esto, una entrada borrada en la app resucitaría al reiniciar.
+    @Query("DELETE FROM memory_table WHERE id NOT IN (:conservadas)")
+    suspend fun borrarNoConservadas(conservadas: List<String>)
 }

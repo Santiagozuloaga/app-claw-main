@@ -381,8 +381,10 @@ fun main() = runBlocking {
     println()
     println("=== CL-10: invariantes de estado compartido en el motor (sobre la fuente real) ===")
     val fuenteMotor = java.io.File(
-        "../app-claw-main/app/src/main/java/com/example/clawcode/engine/ClawEngine.kt"
-    ).readText()
+        "../../app/src/main/java/com/example/clawcode/engine/ClawEngine.kt"
+    ).takeIf { it.isFile }?.readText()
+        ?: java.io.File("../app-claw-main/app/src/main/java/com/example/clawcode/engine/ClawEngine.kt")
+            .readText()
     check("el formateo de hora no comparte un SimpleDateFormat entre hilos",
         Regex("""= SimpleDateFormat\(""").findAll(fuenteMotor).count() == 1 &&
                 fuenteMotor.contains("ThreadLocal<SimpleDateFormat>") &&

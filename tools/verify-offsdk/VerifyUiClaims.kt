@@ -33,6 +33,9 @@ private val RUNTIME_FALSO = listOf("LiteRT", "Qwen 3.5", "Gemma 7B", "4-bit")
 /** Fuente real de la app, sin las líneas de comentario (los literales no se tocan). */
 private fun source(rel: String): String {
     val candidates = listOf(
+        // El arnés vive a la vez versionado en el repo y copiado en la raiz del espacio de
+        // trabajo: los dos layouts son validos, y si no se prueban los dos un "FAIL" puede
+        // significar simplemente "ejecutado desde el sitio equivocado".
         "../../app/src/main/java/com/example/clawcode/$rel",
         "../app-claw-main/app/src/main/java/com/example/clawcode/$rel",
         "app-claw-main/app/src/main/java/com/example/clawcode/$rel"
@@ -213,6 +216,7 @@ fun main() {
     // negación ("no ejecuta", "ninguna ruta", "sin runtime", "[NO MEDIDO]"). Es invariante de fuente:
     // Compose no compila fuera del SDK, así que no hay comprobación visual.
     val directorio = listOf(
+        java.io.File("../../app/src/main/java/com/example/clawcode"),
         java.io.File("../app-claw-main/app/src/main/java/com/example/clawcode"),
         java.io.File("app-claw-main/app/src/main/java/com/example/clawcode")
     ).firstOrNull { it.isDirectory } ?: error("no se encuentra el árbol de la app")

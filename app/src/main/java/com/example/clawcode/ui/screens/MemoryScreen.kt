@@ -118,13 +118,14 @@ fun MemoryScreen(
                                 strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            // compactMemory() ya no multiplica nada: declara que no hay backend.
-                            // ningún texto se resume ni se elimina, así que el rótulo no puede prometerlo.
-                            Text("Sin backend de resumen: ningún texto se compacta...", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            // El compactador ya llama al proveedor configurado: si no responde, deja
+                            // la bóveda intacta y lo dice en consola. El rótulo no puede prometer lo
+                            // contrario ni decir "no libera nada" cuando ahora sí libera.
+                            Text("Resumiendo con el runtime configurado…", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         } else {
                             Icon(imageVector = Icons.Default.Compress, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Compactar: sin modelo de resumen, no libera nada", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("Compactar con el runtime configurado", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }

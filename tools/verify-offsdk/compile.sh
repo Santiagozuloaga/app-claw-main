@@ -13,6 +13,12 @@ for c in "$V/../../app/src/main/java/com/example/clawcode" "$V/../app-claw-main/
   if [ -d "$c" ]; then APP="$c"; break; fi
 done
 [ -n "$APP" ] || { echo "no se localiza el árbol de fuentes del módulo app"; exit 1; }
+# Igual con el árbol de tests del proyecto: versionado en el repo, duplicado en el árbol de trabajo.
+TEST=""
+for c in "$V/../../app/src/test/java/com/example/clawcode" "$V/../app-claw-main/app/src/test/java/com/example/clawcode"; do
+  if [ -d "$c" ]; then TEST="$c"; break; fi
+done
+[ -n "$TEST" ] || { echo "no se localiza el árbol de tests del módulo app"; exit 1; }
 JAVA_HOME="/c/Program Files/JetBrains/IntelliJ IDEA 2026.1.3/jbr"
 KOTLINC_JAR="/c/Program Files/JetBrains/IntelliJ IDEA 2026.1.3/plugins/Kotlin/kotlinc/lib/kotlin-compiler.jar"
 
@@ -37,6 +43,7 @@ SRC=(
   "$APP/core/storage/OllamaConfigStore.kt"
   "$APP/core/storage/ChatHistoryStore.kt"
   "$APP/core/telemetry/SystemMonitor.kt"
+  "$APP/core/memory/MemoryStore.kt"
   "$APP/engine/ClawEngine.kt"
   "$APP/engine/OllamaClient.kt"
   "$APP/engine/ProveedorInferencia.kt"
@@ -46,6 +53,8 @@ SRC=(
   "$APP/viewmodel/ClawViewModel.kt"
   "$V/stub/AndroidApp.kt"
   "$V/stub/AndroidContext.kt"
+  # El adaptador real de la bóveda es Room y no compila fuera del SDK; aquí entra su stub.
+  "$V/stub/MemoryStorePara.kt"
   "$V/stub/AndroidOs.kt"
   "$V/stub/AndroidxLifecycle.kt"
   "$V/stub/HardwareTelemetryUtils.kt"
@@ -69,6 +78,7 @@ SRC=(
   "$V/VerifySystemMonitor.kt"
   "$V/VerifyDownload.kt"
   "$V/VerifyChatHistory.kt"
+  "$V/VerifyMemory.kt"
   "$V/VerifyGrounding.kt"
   "$V/VerifyUiClaims.kt"
   "$V/VerifyMarkdown.kt"
@@ -83,9 +93,9 @@ SRC=(
   "$V/stub/GenerativeAi.kt"
   "$V/VerifyConnectorBehavior.kt"
   # Prueba JUnit del propio proyecto: se ejecuta aquí porque no hay gradlew ni SDK.
-  "$V/../app-claw-main/app/src/test/java/com/example/clawcode/JarvisVoiceUnitTest.kt"
-  "$V/../app-claw-main/app/src/test/java/com/example/clawcode/ChatRealInferenceTest.kt"
-  "$V/../app-claw-main/app/src/test/java/com/example/clawcode/RealOllamaIntegrationTest.kt"
+  "$TEST/JarvisVoiceUnitTest.kt"
+  "$TEST/ChatRealInferenceTest.kt"
+  "$TEST/RealOllamaIntegrationTest.kt"
   "$V/VerifyProjectTests.kt"
 )
 

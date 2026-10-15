@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -16,10 +17,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.clawcode.data.model.OllamaConfig
 import com.example.clawcode.data.model.WhatsAppMessage
 import com.example.clawcode.ui.theme.*
 import com.example.clawcode.viewmodel.ClawViewModel
@@ -35,6 +41,10 @@ fun OpenClawOllamaScreen(viewModel: ClawViewModel) {
     var hostUrl by remember(config) { mutableStateOf(config.hostUrl) }
     var modelName by remember(config) { mutableStateOf(config.modelName) }
     var webhookUrl by remember(config) { mutableStateOf(config.openClawWebhookUrl) }
+    // El proveedor y la clave se editan aqui y se persisten: sin esto, `ProveedorInferencia` era
+    // una interfaz que el motor ya usaba pero que nadie podia elegir desde la interfaz.
+    var proveedor by remember(config) { mutableStateOf(config.proveedor) }
+    var apiKey by remember(config) { mutableStateOf(config.apiKey) }
     // Sin estado local para el fallback: la preferencia OllamaConfig.useOnDeviceLiteRTFallback se
     // lee y se reescribe tal cual, porque no hay runtime local que activar.
 
@@ -244,19 +254,97 @@ fun OpenClawOllamaScreen(viewModel: ClawViewModel) {
 
                 Spacer(modifier = Modifier.height(10.dp))
 
+                Text(
+                    text = "Proveedor de inferencia (el que responde cada turno)",
+                    color = TextSecondary,
+                    fontSize = 12.sp
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Un boton por proveedor valido, ni uno mas: ofrecer una opcion que el motor
+                    // no sepa resolver seria volver al catalogo de capacidades falsas.
+                    OllamaConfig.PROVEEDORES.forEach { opcion ->
+                        val activo = proveedor == opcion
+                        OutlinedButton(
+                            onClick = { proveedor = opcion },
+                            border = BorderStroke(
+                                width = if (activo) 2.dp else 1.dp,
+                                color = if (activo) NeonTeal else DarkBorder
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = if (activo) NeonTeal else TextSecondary
+                            )
+                        ) {
+                            Text(
+                                text = if (opcion == OllamaConfig.PROVEEDOR_OLLAMA) "Ollama" else "OpenAI-compatible",
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = if (proveedor == OllamaConfig.PROVEEDOR_OLLAMA)
+                        "Ollama: usa /api/chat, /api/tags y /api/ps (si sabe cuanto ocupa el modelo cargado)."
+                    else
+                        "OpenAI-compatible: usa /v1/chat/completions. No reporta el modelo cargado, " +
+                                "asi que la tarjeta 'Tokens' seguira diciendo 'sin medir' en esa parte.",
+                    color = TextSecondary,
+                    fontSize = 11.sp
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text("API key (Bearer). Vacio = sin autenticacion", color = TextSecondary) },
+                    visualTransformation = if (apiKey.isEmpty()) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                    textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        focusedBorderColor = NeonTeal,
+                        unfocusedBorderColor = DarkBorder
+                    ),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "Se guarda en las preferencias privadas de la app, sin cifrar: no hay " +
+                            "Keystore en las dependencias de esta build.",
+                    color = TextSecondary,
+                    fontSize = 11.sp
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
                 Button(
                     onClick = {
                         // updateOllamaConfig sí persiste (PrefsOllamaConfigStore); lo que no hace es
                         // probar la conexión, así que el aviso no puede decir "con éxito".
-                        viewModel.updateOllamaConfig(
+                        val guardado = viewModel.updateOllamaConfig(
                             hostUrl,
                             modelName,
                             webhookUrl,
-                            config.useOnDeviceLiteRTFallback
+                            config.useOnDeviceLiteRTFallback,
+                            proveedor,
+                            apiKey
                         )
                         Toast.makeText(
                             context,
-                            "Guardado en preferencias locales (host/modelo/webhook). Conexión no comprobada.",
+                            if (!guardado) {
+                                "No se guardó: ese proveedor no existe en esta build."
+                            } else if (proveedor == OllamaConfig.PROVEEDOR_OLLAMA) {
+                                "Guardado: Ollama en $hostUrl (conexión no comprobada)."
+                            } else {
+                                "Guardado: endpoint OpenAI-compatible en $hostUrl " +
+                                        (if (apiKey.isBlank()) "sin API key." else "con API key.")
+                            },
                             Toast.LENGTH_SHORT
                         ).show()
                     },

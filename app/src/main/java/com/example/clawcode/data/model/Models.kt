@@ -228,6 +228,25 @@ data class OllamaConfig(
     // La app no tiene runtime en proceso: el valor de fábrica no puede decir "local".
     // El usuario sigue pudiendo marcarlo en Ajustes ("Procesamiento Local").
     val useOnDeviceLiteRTFallback: Boolean = false,
+    // Qué backend sirve cada turno. "ollama" es el valor de fábrica, pero que exista el otro
+    // valor y el motor lo respete es lo que cumple la regla escrita del proyecto: "ninguna
+    // decisión debe depender exclusivamente de Ollama".
+    val proveedor: String = PROVEEDOR_OLLAMA,
+    // Necesaria para cualquier endpoint compatible que pida Bearer. Se guarda en
+    // SharedPreferences de la app (privadas del usuario, accesibles solo con root o en debug):
+    // aquí no hay Keystore ni EncryptedSharedPreferences en las dependencias, así que decir
+    // "guardada, sin cifrar" es lo honesto en vez de fingir un cifrado que no existe.
+    val apiKey: String = "",
     val isConnected: Boolean = true
-)
+) {
+    companion object {
+        const val PROVEEDOR_OLLAMA = "ollama"
+        const val PROVEEDOR_OPENAI = "openai-compatible"
+
+        /** Los únicos valores que la UI puede ofrecer: nada de aceptar cadenas sueltas. */
+        val PROVEEDORES = listOf(PROVEEDOR_OLLAMA, PROVEEDOR_OPENAI)
+
+        fun esProveedorValido(valor: String): Boolean = valor in PROVEEDORES
+    }
+}
 

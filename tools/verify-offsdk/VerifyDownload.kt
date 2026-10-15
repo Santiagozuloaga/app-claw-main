@@ -212,8 +212,11 @@ fun main() = runBlocking {
     println()
     println("=== DL-5: invariantes de la ruta de descarga y de la configuración de fábrica ===")
     val fuenteDescargas = java.io.File(
-        "../app-claw-main/app/src/main/java/com/example/clawcode/core/download/ModelDownloadManager.kt"
-    ).readText()
+        "../../app/src/main/java/com/example/clawcode/core/download/ModelDownloadManager.kt"
+    ).takeIf { it.isFile }?.readText()
+        ?: java.io.File(
+            "../app-claw-main/app/src/main/java/com/example/clawcode/core/download/ModelDownloadManager.kt"
+        ).readText()
     check("la conexión HTTP se libera siempre (finally + disconnect)",
         Regex("finally \\{[\\s\\S]{0,240}conexionHttp\\?\\.disconnect\\(\\)").containsMatchIn(fuenteDescargas) &&
                 fuenteDescargas.contains("conexionHttp = connection"),

@@ -24,8 +24,8 @@ private fun check(name: String, condition: Boolean, detail: String) {
 
 private fun fuente(): String {
     val candidatos = listOf(
-        "../app-claw-main/app/src/main/java/com/example/clawcode/AppConnectorManager.kt",
-        "app-claw-main/app/src/main/java/com/example/clawcode/AppConnectorManager.kt"
+        "../../app/src/main/java/com/example/clawcode/AppConnectorManager.kt",
+        "../app-claw-main/app/src/main/java/com/example/clawcode/AppConnectorManager.kt"
     )
     val f = candidatos.map { java.io.File(it) }.firstOrNull { it.isFile }
         ?: error("no se encuentra AppConnectorManager.kt en ${candidatos.joinToString(" ")}")
@@ -87,9 +87,9 @@ fun main() {
     println()
     println("=== CN-4: la pantalla sigue consumiendo el mismo mapa ===")
     val pantalla = runCatching {
-        java.io.File("../app-claw-main/app/src/main/java/com/example/clawcode/ui/screens/ToolsScreen.kt")
+        java.io.File("../../app/src/main/java/com/example/clawcode/ui/screens/ToolsScreen.kt")
             .takeIf { it.isFile }?.readText()
-            ?: java.io.File("app-claw-main/app/src/main/java/com/example/clawcode/ui/screens/ToolsScreen.kt").readText()
+            ?: java.io.File("../app-claw-main/app/src/main/java/com/example/clawcode/ui/screens/ToolsScreen.kt").readText()
     }.getOrNull().orEmpty()
     check("ToolsScreen sigue leyendo la clave 'AI Edge (Gemini Nano)' (no se rompió la UI)",
         pantalla.contains("estados[\"AI Edge (Gemini Nano)\"]"), "contrato del mapa intacto")
