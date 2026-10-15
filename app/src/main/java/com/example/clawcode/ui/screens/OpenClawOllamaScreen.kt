@@ -10,6 +10,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -58,6 +60,10 @@ fun OpenClawOllamaScreen(viewModel: ClawViewModel) {
         modifier = Modifier
             .fillMaxSize()
             .background(DarkBackground)
+            // El formulario creció (selector de proveedor + campo de clave + botón guardar) y la
+            // columna raíz no era desplazable: en pantalla cabía hasta el nombre del modelo y el
+            // botón guardar quedaba detrás de la barra de navegación, es decir inalcanzable.
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
         // Top Banner
