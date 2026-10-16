@@ -1,5 +1,36 @@
 # Pruebas totales — 2026-10-15
 
+## Resultados de la ronda del 16-10 (APK de 33.845.551 bytes, 08:45)
+
+Instalado a las 09:10:18 con `install -r -t`, `RECORD_AUDIO` re-concedido y `reverse` rehecho. La
+ventana de USB duró ~12 minutos y el teléfono volvió a caer del bus (a las ~09:22 ya no aparecía ni
+en `adb devices` ni en el árbol USB de Windows), así que la ronda se cortó a medias.
+
+**Verificado en pantalla:**
+
+- **2.4** Dashboard honesto intacto: `CPU → sin medir`, `GPU/NPU → NINGUNO`, `Modelo → HTTP`,
+  «Runtime HTTP externo (la app no trae pesos embebidos)».
+- **El `isConnected=false` nuevo**: la cabecera ya no dice «Sistema CLAW en línea y listo», dice
+  «Sin inferencia confirmada todavía: esta sesión no ha hablado con el runtime.» Eso es el arreglo
+  del motor funcionando en una sesión limpia.
+- **3.5 (el que quedó pendiente ayer)**: la nota compactada sobrevive a matar la app **y a una
+  reinstalación por encima**. `resumen-memoria` / `CORE` / `COMPACTED (13:39:33)` / 43 tokens, con
+  el texto del resumen intacto. La bóveda marcaba `Todo (1)` y 174 caracteres.
+- **El rótulo de tokens corregido**, en los dos sitios: cabecera «'43 tokens' es ≈ caracteres ÷ 4
+  (1 token ≈ 4 caracteres), no tokens medidos» y tarjeta «≈ 43 tokens (estimado: caracteres ÷ 4)».
+- **4.1 selector de voz**: lista real del inventario del dispositivo — más de cuarenta voces con
+  idioma, calidad y la marca «necesita red», y una opción «● Automática (la de mejor calidad)».
+- Sin `FATAL` ni `AndroidRuntime` del proceso en `logcat` tras el arranque.
+
+**NO verificado (cortado por la caída):** 2.1 y 2.2 (selector de proveedor visible, guardado y
+persistente tras reinicio), 1.1 (turno de chat con el modelo), 5.1 (pantalla de permisos recortada),
+5.2 (adjuntar archivo sin los permisos retirados), 5.3 (lanzar apps sin `QUERY_ALL_PACKAGES`), 6.1
+(`/intent`), 8.x (widget), y 2.3 (proveedor inválido rechazado).
+
+**Nota para la próxima ronda:** la ventana útil es de ~10-15 minutos desde que se conecta el cable.
+Conviene tener la pantalla desbloqueada y el temporizador de apagado al máximo, y atacar primero
+2.1/2.2 y 5.1/5.2/5.3, que son las que pueden revelar una regresión real.
+
 Lista para recorrer la app de punta a punta en tu Vivo V2202. Cada punto dice qué hacer, qué
 deberías ver, y **qué queda demostrado** si lo ves. Los marcados `[YA PROBADO]` se ejecutaron en
 dispositivo el 15-10; los demás siguen NO VERIFICADOS.
