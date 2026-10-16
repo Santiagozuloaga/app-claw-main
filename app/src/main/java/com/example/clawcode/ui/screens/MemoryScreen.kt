@@ -75,11 +75,12 @@ fun MemoryScreen(
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                // tokenCount es value.length * 4 (ClawEngine.addMemory): ninguna
-                                // tokenización real detrás. Se muestra el número guardado rotulado como
-                                // estimación, junto con el conteo de caracteres que sí es medido.
+                                // tokenCount es value.length / 4 (ClawEngine.addMemory, linea 1463):
+                                // ninguna tokenizacion real detras. El descargo tenia el signo al
+                                // reves ("x4"), o sea mentia sobre la mentira: decia que el numero
+                                // estaba inflado cuando esta dividido.
                                 text = "${memories.sumOf { it.value.length }} caracteres guardados • " +
-                                        "'${memories.sumOf { it.tokenCount }} tokens' es estimación por caracteres (×4), no tokens medidos",
+                                        "'${memories.sumOf { it.tokenCount }} tokens' es ≈ caracteres ÷ 4 (1 token ≈ 4 caracteres), no tokens medidos",
                                 style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
                             )
                         }

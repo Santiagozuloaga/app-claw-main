@@ -52,8 +52,8 @@ fun PermissionsScreen() {
     // "CONCEDIDO" que no cambia lo que el agente puede hacer.
     val runtimePermissions = listOf(
         PermissionItem("Micrófono", Manifest.permission.RECORD_AUDIO, "Interacción", "Escuchar comandos de voz y activar el asistente con palabra clave.", Icons.Default.Mic),
-        PermissionItem("Cámara", Manifest.permission.CAMERA, "Interacción", "Captura de fotografías y análisis visual del entorno.", Icons.Default.CameraAlt),
-        PermissionItem("Notificaciones", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.POST_NOTIFICATIONS else "android.permission.POST_NOTIFICATIONS", "Alertas", "Avisos en segundo plano de tareas asíncronas completadas.", Icons.Default.Notifications)
+        PermissionItem("Cámara", Manifest.permission.CAMERA, "Interacción", "Encender y apagar la linterna y leer las características de la cámara. Esta build no captura fotografía ni analiza la imagen.", Icons.Default.CameraAlt),
+        PermissionItem("Notificaciones", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.POST_NOTIFICATIONS else "android.permission.POST_NOTIFICATIONS", "Alertas", "Notificación permanente del servicio de escucha en segundo plano. Ninguna tarea asíncrona emite avisos todavía.", Icons.Default.Notifications)
     )
 
     val specialPermissions = listOf(

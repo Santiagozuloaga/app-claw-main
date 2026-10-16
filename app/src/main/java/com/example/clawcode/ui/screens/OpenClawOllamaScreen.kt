@@ -40,13 +40,17 @@ fun OpenClawOllamaScreen(viewModel: ClawViewModel) {
     val config by viewModel.ollamaConfig.collectAsState()
     val waMessages by viewModel.whatsAppMessages.collectAsState()
 
-    var hostUrl by remember(config) { mutableStateOf(config.hostUrl) }
-    var modelName by remember(config) { mutableStateOf(config.modelName) }
-    var webhookUrl by remember(config) { mutableStateOf(config.openClawWebhookUrl) }
+    // Clave Unit, no `config`: "Comprobar conexión ahora" escribe `isConnected` dentro del propio
+    // OllamaConfig, y con `remember(config)` eso re-creaba los cinco estados del formulario. Es
+    // decir: rellenar el host, pulsar la sonda y perder lo escrito. La pantalla se compone fresca
+    // en cada entrada, así que sigue leyendo la configuración guardada al abrir.
+    var hostUrl by remember { mutableStateOf(config.hostUrl) }
+    var modelName by remember { mutableStateOf(config.modelName) }
+    var webhookUrl by remember { mutableStateOf(config.openClawWebhookUrl) }
     // El proveedor y la clave se editan aqui y se persisten: sin esto, `ProveedorInferencia` era
     // una interfaz que el motor ya usaba pero que nadie podia elegir desde la interfaz.
-    var proveedor by remember(config) { mutableStateOf(config.proveedor) }
-    var apiKey by remember(config) { mutableStateOf(config.apiKey) }
+    var proveedor by remember { mutableStateOf(config.proveedor) }
+    var apiKey by remember { mutableStateOf(config.apiKey) }
     // Sin estado local para el fallback: la preferencia OllamaConfig.useOnDeviceLiteRTFallback se
     // lee y se reescribe tal cual, porque no hay runtime local que activar.
 

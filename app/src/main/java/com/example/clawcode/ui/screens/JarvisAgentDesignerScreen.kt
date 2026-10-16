@@ -101,6 +101,10 @@ fun JarvisAgentDesignerScreen(viewModel: ClawViewModel) {
         modifier = Modifier
             .fillMaxSize()
             .background(DarkBackground)
+            // Mismo defecto que tuvo Puente Ollama y que solo se ve en pantalla: la columna raiz
+            // no era desplazable, las tarjetas de arriba se comían la altura y el boton "Adjuntar"
+            // con su lista quedaban fuera.
+            .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
         // Top Header
@@ -123,7 +127,7 @@ fun JarvisAgentDesignerScreen(viewModel: ClawViewModel) {
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Crea tu Modfile para el runtime Ollama que configures, con voz, visión y archivos",
+                    text = "Crea tu Modfile para el runtime HTTP que configures. Voz por TTS del sistema y nombres de archivo: no hay visión ni lectura del contenido.",
                     color = TextSecondary,
                     fontSize = 12.sp
                 )

@@ -33,7 +33,6 @@ fun DiagnosticConsole(
     val consoleLogs by viewModel.consoleLogs.collectAsState()
     val hardware by viewModel.hardwareTelemetry.collectAsState()
     val modfile by viewModel.jarvisModfile.collectAsState()
-    val ollamaConfig by viewModel.ollamaConfig.collectAsState()
 
     var selectedCategory by remember { mutableStateOf("TODOS") }
     var commandInput by remember { mutableStateOf("") }

@@ -327,14 +327,17 @@ fun AgentPersonalitySettings(viewModel: ClawViewModel) {
     ) {
         ConfigSection("AJUSTES DE MODELO") {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                // Las tres llamadas pasan los once argumentos explicitamente. Con siete bastaba
+                // para compilar, pero los tres que faltaban (voiceStyle, pitch, rate) tienen valor
+                // por defecto: tocar una etiqueta de perfil reseteaba en silencio la voz elegida.
                 ModelOption("Lite", selectedModel == "Lite") { 
-                    viewModel.updateJarvisModfile(jarvisModfile.agentName, "CLAW Lite (etiqueta del modfile)", jarvisModfile.systemPrompt, jarvisModfile.temperature, jarvisModfile.topP, jarvisModfile.wakeWord, jarvisModfile.enableVoiceTTS)
+                    viewModel.updateJarvisModfile(jarvisModfile.agentName, "CLAW Lite (etiqueta del modfile)", jarvisModfile.systemPrompt, jarvisModfile.temperature, jarvisModfile.topP, jarvisModfile.wakeWord, jarvisModfile.enableVoiceTTS, jarvisModfile.voiceStyle, jarvisModfile.pitchMultiplier, jarvisModfile.speechRateMultiplier)
                 }
                 ModelOption("Standard", selectedModel == "Standard") { 
-                    viewModel.updateJarvisModfile(jarvisModfile.agentName, "CLAW Standard (etiqueta del modfile)", jarvisModfile.systemPrompt, jarvisModfile.temperature, jarvisModfile.topP, jarvisModfile.wakeWord, jarvisModfile.enableVoiceTTS)
+                    viewModel.updateJarvisModfile(jarvisModfile.agentName, "CLAW Standard (etiqueta del modfile)", jarvisModfile.systemPrompt, jarvisModfile.temperature, jarvisModfile.topP, jarvisModfile.wakeWord, jarvisModfile.enableVoiceTTS, jarvisModfile.voiceStyle, jarvisModfile.pitchMultiplier, jarvisModfile.speechRateMultiplier)
                 }
                 ModelOption("Pro", selectedModel == "Pro") { 
-                    viewModel.updateJarvisModfile(jarvisModfile.agentName, "CLAW Pro (etiqueta del modfile)", jarvisModfile.systemPrompt, jarvisModfile.temperature, jarvisModfile.topP, jarvisModfile.wakeWord, jarvisModfile.enableVoiceTTS)
+                    viewModel.updateJarvisModfile(jarvisModfile.agentName, "CLAW Pro (etiqueta del modfile)", jarvisModfile.systemPrompt, jarvisModfile.temperature, jarvisModfile.topP, jarvisModfile.wakeWord, jarvisModfile.enableVoiceTTS, jarvisModfile.voiceStyle, jarvisModfile.pitchMultiplier, jarvisModfile.speechRateMultiplier)
                 }
             }
             // Estos tres botones sólo rotulan el modfile; el modelo que contesta es el del runtime configurado.

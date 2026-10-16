@@ -34,7 +34,15 @@ fun SystemPerformanceReportScreen(
     val hardware = viewModel?.hardwareTelemetry?.collectAsState()?.value
         ?: com.example.clawcode.data.model.HardwareTelemetry()
 
-    var crashLogs by remember { mutableStateOf(ClawApplication.getCrashLogs(context)) }
+    // El registro de cierres se leia con File.readText() dentro de la composicion y sin limite de
+    // tamano: un log grande congelaba la pantalla. Ahora se carga en IO y la tarjeta dice que esta
+    // leyendo hasta que llega.
+    var crashLogs by remember { mutableStateOf("Leyendo el registro de cierres…") }
+    LaunchedEffect(context) {
+        crashLogs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            ClawApplication.getCrashLogs(context)
+        }
+    }
     var stressTestResult by remember { mutableStateOf<String?>(null) }
 
     // Memory status calculation
@@ -193,7 +201,7 @@ fun SystemPerformanceReportScreen(
                     Text(
                         text = when {
                             isHighMemoryPressure ->
-                                "⚠️ Presión de memoria según el sondeo: la app ocupa una fracción alta de la RAM y Android puede cerrar el proceso en segundo plano. Nota: 'Limpiar Caché' en Ajustes borra archivos de disco, no libera RAM."
+                                "⚠️ Presión de memoria según el sondeo: el dispositivo va justo de RAM (lectura global del equipo, no el consumo de esta app) y Android puede cerrar el proceso en segundo plano. Nota: 'Limpiar Caché' en Ajustes borra archivos de disco, no libera RAM."
                             measuredRamPercent == null ->
                                 "SIN MEDIR: el sondeo de ActivityManager todavía no ha devuelto RAM usada ni total en esta sesión, así que no hay margen que evaluar."
                             else ->

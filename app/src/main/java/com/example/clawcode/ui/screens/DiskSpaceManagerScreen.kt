@@ -82,7 +82,7 @@ fun DiskSpaceManagerScreen(viewModel: ClawViewModel) {
             }
         }
 
-        // Vivo V25 & Storage Banner Notice
+        // Banner del dispositivo y el almacenamiento
         Surface(
             color = DarkSurface,
             shape = RoundedCornerShape(14.dp),
@@ -94,7 +94,9 @@ fun DiskSpaceManagerScreen(viewModel: ClawViewModel) {
                     Icon(Icons.Default.Info, contentDescription = "Info", tint = NeonSecondary, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Información de Peso y Datos (Vivo V25 / Android)",
+                        // El nombre del aparato estaba escrito a mano y ademas mal: la cabecera decia
+                        // un modelo que no es el de este telefono. Se lee del propio Build.
+                        text = "Información de Peso y Datos (${android.os.Build.MODEL} / Android ${android.os.Build.VERSION.RELEASE})",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         color = NeonSecondary

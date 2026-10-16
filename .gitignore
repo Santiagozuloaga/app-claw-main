@@ -13,3 +13,6 @@ out*/
 .gradle/
 build/
 local.properties
+
+# Directorio de analisis del compilador de Kotlin (K2), artefacto local.
+.kotlin/

@@ -304,7 +304,7 @@ fun MemoryItemCard(item: MemoryItem) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "${item.tokenCount} tokens",
+                    text = "≈ ${item.tokenCount} tokens (estimado: caracteres ÷ 4)",
                     fontSize = 11.sp,
                     color = if (item.isCompacted) NeonTeal else TextMuted
                 )

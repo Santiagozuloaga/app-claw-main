@@ -85,7 +85,7 @@ fun UnifiedConsoleScreen(viewModel: ClawViewModel) {
     val errorLogsCount = remember(consoleLogs) {
         consoleLogs.count { log ->
             val msg = log.message.uppercase()
-            msg.contains("ERROR") || msg.contains("FAIL") || msg.contains("FALLO") || msg.contains("WARN") || msg.contains("EXCEPTION")
+            msg.contains("ERROR") || msg.contains("FAIL") || msg.contains("FALLO") || msg.contains("EXCEPTION")
         }
     }
 
@@ -93,7 +93,7 @@ fun UnifiedConsoleScreen(viewModel: ClawViewModel) {
         when (selectedFilter) {
             "FALLOS" -> consoleLogs.filter { log ->
                 val msg = log.message.uppercase()
-                msg.contains("ERROR") || msg.contains("FAIL") || msg.contains("FALLO") || msg.contains("WARN") || msg.contains("EXCEPTION")
+                msg.contains("ERROR") || msg.contains("FAIL") || msg.contains("FALLO") || msg.contains("EXCEPTION")
             }
             "ACCIONES" -> consoleLogs.filter { log ->
                 log.sender.contains("Action", ignoreCase = true) || log.message.contains("Intent", ignoreCase = true) || log.message.contains("Hook", ignoreCase = true)

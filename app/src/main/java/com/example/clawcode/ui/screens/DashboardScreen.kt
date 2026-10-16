@@ -70,20 +70,10 @@ fun DashboardScreen(
     val ollamaConfig by viewModel.ollamaConfig.collectAsState()
     val consoleLogs by viewModel.consoleLogs.collectAsState()
     val mensajes by viewModel.chatMessages.collectAsState()
-    
-    val activeTasks = tasks.filter { it.status == TaskStatus.RUNNING }
-    var isVoiceListeningShowing by remember { mutableStateOf(false) }
-    var recognizedSpeechText by remember { mutableStateOf("") }
-    
-    val audioPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) {
-            isVoiceListeningShowing = true
-        } else {
-            Toast.makeText(context, "Permiso de micrófono requerido", Toast.LENGTH_SHORT).show()
-        }
-    }
+
+    // Borrado el launcher de permiso de micro, `isVoiceListeningShowing` y `recognizedSpeechText`:
+    // ningun boton de esta pantalla llamaba a `audioPermissionLauncher.launch(...)`, asi que el
+    // dialog de voz era inalcanzable desde el Dashboard. El dictado vivo esta en JarvisChatScreen.
 
     Column(
         modifier = Modifier
@@ -108,7 +98,13 @@ fun DashboardScreen(
                     )
                 )
                 Text(
-                    text = "Sistema CLAW en línea y listo.",
+                    // "en línea y listo" era un literal: la pantalla no sondeaba nada y lo decía en
+                    // la primera ejecución, con el runtime apagado. Ahora sale del mismo estado que
+                    // escribe el motor tras una respuesta HTTP real.
+                    text = if (ollamaConfig.isConnected)
+                        "Runtime HTTP confirmado por inferencia previa."
+                    else
+                        "Sin inferencia confirmada todavía: esta sesión no ha hablado con el runtime.",
                     style = MaterialTheme.typography.bodyMedium.copy(
                         color = TextSecondary
                     )
@@ -281,22 +277,12 @@ fun DashboardScreen(
         // Diagnostic Console Feed Component
         com.example.clawcode.ui.components.DiagnosticConsole(
             logs = consoleLogs,
-            onClearLogs = { viewModel.clearConsoleLogs() }
-        )
-    }
-    
-    if (isVoiceListeningShowing) {
-        VoiceInputRecognitionDialog(
-            currentText = recognizedSpeechText,
-            isListening = true,
-            palette = palette,
-            onDismiss = { isVoiceListeningShowing = false },
-            onSendVoiceCommand = { 
-                isVoiceListeningShowing = false
-                viewModel.sendChatMessage(it)
-                Toast.makeText(context, "Ejecutando: $it", Toast.LENGTH_SHORT).show()
-                onNavigateToChat()
-            }
+            onClearLogs = { viewModel.clearConsoleLogs() },
+            // Sin estos dos argumentos el chip "Simulacion" de la consola no encendia nada y el
+            // avatar de la cabecera se dibujaba siempre con el id 1, aunque el usuario hubiera
+            // elegido otro en AvatarSelectionScreen.
+            onInjectSimulatedLog = { sender, mensaje -> viewModel.injectSimulatedLog(sender, mensaje) },
+            selectedAvatarId = modfile.selectedAvatarId
         )
     }
 }
@@ -374,6 +360,11 @@ fun VoiceInputRecognitionDialog(
     val context = LocalContext.current
     var speechInputText by remember { mutableStateOf(currentText) }
     var listeningState by remember { mutableStateOf(isListening) }
+    // Estado y comando eran el mismo campo: el dictado escribia "Escuchando...", "Procesando voz..."
+    // y, en caso de fallo, una frase guionizada que 'Ejecutar' mandaba al modelo como si el usuario
+    // la hubiera dictado. El estado vive aparte y el comando solo lo escribe onResults o el propio
+    // usuario tecleandolo.
+    var estadoVoz by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         var speechRecognizer: SpeechRecognizer? = null
@@ -382,10 +373,10 @@ fun VoiceInputRecognitionDialog(
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
                         listeningState = true
-                        speechInputText = "Escuchando... Di una orden para el agente."
+                        estadoVoz = "Escuchando. Di una orden."
                     }
                     override fun onBeginningOfSpeech() {
-                        speechInputText = "Procesando voz..."
+                        estadoVoz = "Procesando voz..."
                     }
                     override fun onRmsChanged(rmsdB: Float) {}
                     override fun onBufferReceived(buffer: ByteArray?) {}
@@ -394,7 +385,9 @@ fun VoiceInputRecognitionDialog(
                     }
                     override fun onError(error: Int) {
                         listeningState = false
-                        speechInputText = "Simulación por voz lista: 'Analizar logs y resumir errores del sistema'"
+                        // Codigo real del reconocedor: sin el, "no se oyo nada" y "fallo el micro"
+                        // se ven igual.
+                        estadoVoz = "El reconocedor de voz no devolvio texto (error $error)."
                     }
                     override fun onResults(results: Bundle?) {
                         listeningState = false
@@ -402,6 +395,9 @@ fun VoiceInputRecognitionDialog(
                         val text = matches?.firstOrNull() ?: ""
                         if (text.isNotBlank()) {
                             speechInputText = text
+                            estadoVoz = null
+                        } else {
+                            estadoVoz = "No se reconocio ninguna palabra."
                         }
                     }
                     override fun onPartialResults(partialResults: Bundle?) {}
@@ -416,10 +412,10 @@ fun VoiceInputRecognitionDialog(
             try {
                 speechRecognizer.startListening(intent)
             } catch (e: Exception) {
-                speechInputText = "Simulación por voz lista: 'Analizar logs y resumir errores del sistema'"
+                estadoVoz = "No se pudo abrir el micrófono: ${e.message}"
             }
         } else {
-            speechInputText = "Simulación por voz lista: 'Analizar logs y resumir errores del sistema'"
+            estadoVoz = "Este dispositivo no ofrece reconocimiento de voz; escribe la orden."
         }
         onDispose {
             speechRecognizer?.destroy()
@@ -467,11 +463,20 @@ fun VoiceInputRecognitionDialog(
                         unfocusedTextColor = TextPrimary
                     )
                 )
+                estadoVoz?.let { aviso ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        aviso,
+                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = { onSendVoiceCommand(speechInputText) },
+                enabled = speechInputText.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = NeonPrimary, contentColor = DarkBackground)
             ) {
                 Text("Ejecutar", fontWeight = FontWeight.Bold)

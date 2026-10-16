@@ -237,7 +237,11 @@ data class OllamaConfig(
     // aquí no hay Keystore ni EncryptedSharedPreferences en las dependencias, así que decir
     // "guardada, sin cifrar" es lo honesto en vez de fingir un cifrado que no existe.
     val apiKey: String = "",
-    val isConnected: Boolean = true
+    // Por defecto NO conectado. Estaba en `true`, y como el motor semilla `OllamaConfig()` cuando
+    // aun no hay preferencias guardadas, una instalacion limpia arrancaba diciendo "CONECTADO" en
+    // la terminal sin haber hecho una sola peticion. Solo ClawEngine lo pone a true, y solo tras
+    // una respuesta HTTP real.
+    val isConnected: Boolean = false
 ) {
     companion object {
         const val PROVEEDOR_OLLAMA = "ollama"
