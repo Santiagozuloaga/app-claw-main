@@ -20,7 +20,11 @@ class FileParserEngine(private val context: Context) {
                     readTextFile(uri)
                 }
                 mimeType?.contains("zip") == true -> {
-                    "[ZIP Archive Inspected - Contains compressed assets]"
+                    // Antes devolvía "[ZIP Archive Inspected - Contains compressed assets]": no se
+                    // abrió ni un byte del archivo, así que el "inspected" y el "contains" eran
+                    // inventados. Sin descompresor de entradas en esta ruta, se declara el vacío.
+                    "[ZIP SIN INSPECCIONAR] '$uri' no se ha leído: esta build no lista ni extrae " +
+                        "entradas de un archivo ZIP, así que no se sabe qué contiene."
                 }
                 mimeType?.startsWith("image/") == true -> {
                     OcrProcessor(context).processImageUri(uri)
@@ -36,8 +40,10 @@ class FileParserEngine(private val context: Context) {
 
     private fun parsePdfContent(uri: Uri): String {
         val stringBuilder = StringBuilder()
+        var bytesLeidos = 0
         context.contentResolver.openInputStream(uri)?.use { inputStream ->
             val bytes = inputStream.readBytes()
+            bytesLeidos = bytes.size
             val rawString = String(bytes, Charsets.ISO_8859_1)
             // Extract text stream objects inside PDF (between BT and ET operators)
             val regex = Regex("""BT\s+(.*?)\s+ET""", RegexOption.DOT_MATCHES_ALL)
@@ -52,19 +58,30 @@ class FileParserEngine(private val context: Context) {
         }
         val result = stringBuilder.toString().trim()
         return if (result.isNotBlank()) {
-            "[PDF Document Extracted]\n$result"
+            "[PDF DOCUMENT EXTRACTED]\n$result"
         } else {
-            "[PDF Document Analyzed - PDF procesado estructuralmente]"
+            // Decir "Analyzed - PDF procesado estructuralmente" vendía un análisis que no ocurrió:
+            // se barrieron los bytes y la regex no encontró texto literal. En un PDF moderno los
+            // flujos van comprimidos (FlateDecode) y aquí no hay descompresor de objetos, así que
+            // del archivo no se sacó nada y hay que decirlo.
+            "[PDF SIN TEXTO EXTRAÍDO] Se leyeron $bytesLeidos bytes y la búsqueda de literales " +
+                "(BT/ET con operador Tj) no encontró texto. Suele significar que el contenido va " +
+                "comprimido o que es un documento escaneado: esta build no descomprime objetos PDF " +
+                "ni hace OCR, así que del archivo no se extrajo nada."
         }
     }
 
     private fun parseDocxContent(uri: Uri): String {
         val stringBuilder = StringBuilder()
+        var entradasZip = 0
+        var encontroDocumentoXml = false
         context.contentResolver.openInputStream(uri)?.use { inputStream ->
             java.util.zip.ZipInputStream(inputStream).use { zipStream ->
                 var entry = zipStream.nextEntry
                 while (entry != null) {
+                    entradasZip++
                     if (entry.name == "word/document.xml") {
+                        encontroDocumentoXml = true
                         val reader = BufferedReader(InputStreamReader(zipStream, Charsets.UTF_8))
                         val xmlContent = reader.readText()
                         // Strip XML tags to get pure paragraph text
@@ -81,9 +98,19 @@ class FileParserEngine(private val context: Context) {
         }
         val result = stringBuilder.toString().trim()
         return if (result.isNotBlank()) {
-            "[DOCX Document Extracted]\n$result"
+            "[DOCX DOCUMENT EXTRACTED]\n$result"
         } else {
-            "[DOCX Document Analyzed - Documento procesado correctamente]"
+            // "Documento procesado correctamente" se devolvía también cuando el .docx no traía
+            // word/document.xml o cuando ese documento venía vacío: un éxito afirmado sin texto.
+            val motivo = if (entradasZip == 0) {
+                "el archivo no contiene ninguna entrada ZIP legible"
+            } else if (!encontroDocumentoXml) {
+                "entre sus $entradasZip entradas ZIP no está word/document.xml"
+            } else {
+                "word/document.xml está entre sus $entradasZip entradas, pero no trae párrafos con texto"
+            }
+            "[DOCX SIN TEXTO EXTRAÍDO] Se recorrieron las entradas del paquete y $motivo. Del " +
+                "documento no se leyó ningún contenido; no lo describas como procesado."
         }
     }
 

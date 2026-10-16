@@ -204,7 +204,10 @@ class OpenAiCompatibleClient(
             completionTokens = completionTokens,
             tokensPerSecond = tokensPorSegundo,
             latencyMs = latencyMs,
-            stopReason = fin.ifBlank { "stop" }
+            // Fijarlo en "stop" cuando el servidor nunca envió finish_reason era afirmar un cierre
+            // limpio que no se midió: "[DONE]" no trae motivo, y sin ese campo no hay forma de
+            // saber si la generación terminó por contrato, por longitud máxima o truncada.
+            stopReason = fin.ifBlank { "sin informar el proveedor" }
         )
     }
 

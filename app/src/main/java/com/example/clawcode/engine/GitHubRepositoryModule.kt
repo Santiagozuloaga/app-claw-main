@@ -7,6 +7,15 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 
+/**
+ * Dos GET reales contra la API pública de GitHub (sin credencial), pero **código muerto en esta
+ * build**: ninguna pantalla, ni `ClawEngine`, ni `AppConnectorManager` instancia esta clase, así
+ * que ningún byte sale del teléfono hacia github.com por esta ruta. Vive sin borrar sólo porque es
+ * el punto de entrada previsto del conector; mientras no esté cableado, la herramienta
+ * `GitHub_MCP_Bridge` de la consola sigue marcada como `[SIN CREDENCIAL]` y el catálogo de acciones
+ * se limita a abrir el enlace de GitHub en el navegador (`open_github_repository` en
+ * `MobileActionEngine`), que es lo que el usuario puede comprobar.
+ */
 class GitHubRepositoryModule {
 
     suspend fun fetchRepoSummary(ownerRepo: String): String = withContext(Dispatchers.IO) {

@@ -90,6 +90,9 @@ SRC=(
   "$V/VerifyProviders.kt"
   "$V/VerifyVoiceGate.kt"
   "$V/VerifyConnectors.kt"
+  # Arnés del barrido de mentiras de motor en engine/** (auditoría 15-10): saludo, semillas de hora,
+  # telemetría por el bus, tareas sin ejecutor, cancelación de compactar y stopReason del proveedor.
+  "$V/VerificarMotor.kt"
   # AppConnectorManager real, con stubs de PackageManager/Uri/cliente Gemini para poder ejecutarlo.
   "$APP/AppConnectorManager.kt"
   "$V/stub/AndroidPackageManager.kt"

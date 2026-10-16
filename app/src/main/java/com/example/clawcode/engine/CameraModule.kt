@@ -23,6 +23,12 @@ class CameraModule(private val context: Context) {
         }
     }
 
+    /**
+     * Nadie llama a este método en esta build: `MobileActionEngine` sólo usa `createCaptureIntent()`
+     * y `hasCameraPermission()`, y el resultado de la captura no se devuelve a la app. Se conserva
+     * porque es el punto de entrada previsto cuando se cablee el ActivityResult, no porque esté
+     * funcionando: hoy ninguna foto se lee ni se convierte a texto por esta ruta.
+     */
     fun processCapturedImageStream(uri: Uri): String {
         val parser = FileParserEngine(context)
         return parser.parseFileContent(uri, "image/jpeg")
