@@ -45,6 +45,9 @@ SRC=(
   "$APP/core/storage/ChatHistoryStore.kt"
   "$APP/core/telemetry/SystemMonitor.kt"
   "$APP/core/memory/MemoryStore.kt"
+  # DiskSpaceManager entra en el arnés porque VerifyDiskSpace mide el borrado de caché sobre
+  # ficheros reales: sin él, clearCache() podría seguir devolviendo un true no calculado.
+  "$APP/core/storage/DiskSpaceManager.kt"
   "$APP/engine/ClawEngine.kt"
   "$APP/engine/OllamaClient.kt"
   "$APP/engine/ProveedorInferencia.kt"
@@ -83,6 +86,10 @@ SRC=(
   "$V/VerifyChatHistory.kt"
   "$V/VerifyMemory.kt"
   "$V/VerifyEventBus.kt"
+  # Cáscaras de core/ sin instanciadores y valores de fábrica que afirman mediciones; y la
+  # limpieza de caché medida sobre ficheros reales.
+  "$V/VerifyShells.kt"
+  "$V/VerifyDiskSpace.kt"
   "$V/VerifyGrounding.kt"
   "$V/VerifyUiClaims.kt"
   "$V/VerifyMarkdown.kt"

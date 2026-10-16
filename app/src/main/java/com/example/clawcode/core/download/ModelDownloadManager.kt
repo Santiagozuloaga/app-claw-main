@@ -49,8 +49,9 @@ class ModelDownloadManager(private val storage: ModelStorage) {
             val outputStream = FileOutputStream(chunkFile, true)
 
             try {
-                // Determine whether to use real HTTP or simulate
-                // To support Hugging Face, we use real network logic if the URL is valid.
+                // Sólo hay un camino: HTTP real contra la URL del descriptor. Antes existía una
+                // rama de simulación; se fue y quedó este comentario describiéndola. Sin URL http(s)
+                // la descarga falla abajo, en failDownload, sin escribir ni un byte de relleno.
                 val useRealNetwork = model.downloadUrl.startsWith("http")
                 
                 if (useRealNetwork) {
@@ -187,6 +188,19 @@ class ModelDownloadManager(private val storage: ModelStorage) {
                         runCatching { storage.deleteModel(model.id) }
                         onComplete(false)
                     }
+                } else {
+                    // El stream se terminó antes de llegar a la talla declarada (corte de red, el
+                    // repartidor cierra la conexión, o el manifiesto anuncia más bytes de los que
+                    // sirve). Antes el `if` no entraba y el job acababa en silencio: la pantalla
+                    // seguía mostrando DOWNLOADING con el progreso a medias, onComplete no llegaba
+                    // nunca, y el auto-activado del primer modelo instalado tampoco corría. Se reporta
+                    // el fallo con las dos cifras medidas y el .part se conserva para reintentar.
+                    failDownload(
+                        model.id,
+                        "La transferencia terminó con $currentBytes bytes de $targetBytes anunciados " +
+                            "por el manifiesto. No se instala un fichero incompleto."
+                    )
+                    onComplete(false)
                 }
             } catch (e: Exception) {
                 try { outputStream.close() } catch (_: Exception) {}

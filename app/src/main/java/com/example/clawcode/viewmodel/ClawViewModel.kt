@@ -14,9 +14,14 @@ import kotlinx.coroutines.launch
 
 class ClawViewModel(application: Application) : AndroidViewModel(application) {
 
+    // Declarado antes que `engine`: ClawEngine carga el historial en su `init`, y el número de
+    // registros descartados en ESA lectura es lo que se consulta más abajo. Si el store se creara
+    // dentro de la llamada, no habría forma de leer el informe de esa carga.
+    private val chatStore = com.example.clawcode.core.storage.PrefsChatHistoryStore(application)
+
     val engine = ClawEngine(
         configStore = com.example.clawcode.core.storage.PrefsOllamaConfigStore(application),
-        chatStore = com.example.clawcode.core.storage.PrefsChatHistoryStore(application)
+        chatStore = chatStore
     )
     val mobileActionEngine = MobileActionEngine(application.applicationContext)
 
@@ -155,6 +160,11 @@ class ClawViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // 3) El historial: si la lectura que hizo el motor al construirse descartó registros, se
+        // dice en la consola. Sin esto, un blob corrupto y un chat sin historial se veían idénticos
+        // en pantalla (ver PrefsChatHistoryStore.registrosDescartados).
+        informarDescartesDeHistorial()
+
         // Start periodic telemetry updates
         viewModelScope.launch {
             while (isActive) {
@@ -178,6 +188,24 @@ class ClawViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 kotlinx.coroutines.delay(5000)
             }
+        }
+    }
+
+    /**
+     * Añade una línea medida a la consola. `appendConsoleLog` del motor es privado y este es el
+     * único punto público que tiene; el nombre del método del motor viene de los logs de
+     * demostración, pero el texto que se escribe aquí no está simulado: el número lo produjo
+     * [chatStore] al decodificar el blob real de `claw_chat_history`.
+     */
+    private fun informarDescartesDeHistorial() {
+        val descartados = chatStore.registrosDescartados()
+        if (descartados > 0) {
+            engine.injectSimulatedLog(
+                "HISTORY_LOAD",
+                "[AVISO] El historial guardado tenía $descartados registro(s) ilegibles o de un " +
+                    "remitente que el motor no lee y no se devolvieron; el resto de los turnos se " +
+                    "restauró."
+            )
         }
     }
 

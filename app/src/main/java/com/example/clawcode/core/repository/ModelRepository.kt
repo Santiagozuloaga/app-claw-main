@@ -14,6 +14,27 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+/**
+ * Catálogo y estado de los modelos GGUF que gestiona la pantalla Gestor de Modelos.
+ *
+ * Qué es real y qué no, medido en el código:
+ *  - El catálogo (`availableModels`) son tres manifiestos fijados a mano en [loadCatalog]. No hay
+ *    ningún índice remoto consultado: `ManifestParser` parsea esos literales y de ahí salen las
+ *    URLs de Hugging Face que usa [downloadManager].
+ *  - La instalación sí es real: [isModelInstalled] pregunta por el fichero `model.gguf` que escribe
+ *    `ModelDownloadManager` tras verificar talla y SHA-256 con `Sha256Verifier`.
+ *  - [runtimeConfig] NO se persiste: vive en un `MutableStateFlow` y muere con el proceso, aunque la
+ *    pantalla lo anuncie con un Toast «guardados». No se persiste porque ninguno de esos parámetros
+ *    llega a un inferencer —esta build no ejecuta pesos en el proceso—; el turno real se construye
+ *    con `JarvisModfile` y `OllamaConfig` (ésos sí se guardan en `PrefsOllamaConfigStore`).
+ *    Un backend de preferencias para estos campos es lo que falta para que «guardado» sea cierto, y
+ *    aquí se declara en lugar de simularlo con un `SharedPreferences` que nadie leería al generar.
+ *  - [setActiveModel] marca el modelo como activo *en esta app*: no carga nada. El runtime externo
+ *    sigue sirviendo el modelo que tenga cargado; quien resuelve ese extremo es
+ *    `QwenModelBridgeService` contra `ollamaClient.listCompletionModels`, no este repositorio.
+ *
+ * Instanciado por `ui/screens/ModelManagerScreen.kt` con `remember { ModelRepository(context) }`.
+ */
 class ModelRepository(
     private val context: Context,
     private val storage: ModelStorage = ModelStorage(context),

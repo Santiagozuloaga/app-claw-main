@@ -36,8 +36,12 @@ data class McpTool(
     val description: String,
     val category: String,
     val isEnabled: Boolean = true,
+    // Cero = "sin medición". Estos dos campos eran de las pocas cifras de fábrica que quedaban:
+    // `latencyMs = 12` se pintaba como latencia observada del conector cuando todavía no se le
+    // había llamado ninguna vez. Nadie escribe aquí tras una llamada real, así que cualquier
+    // valor de fábrica distinto de 0 es una afirmación falsa por construcción.
     val callCount: Int = 0,
-    val latencyMs: Int = 12
+    val latencyMs: Int = 0
 )
 
 // Cero significa "sin actividad medida". Antes estos valores de fabrica (4 agentes, 28 tareas,
@@ -237,10 +241,12 @@ data class OllamaConfig(
     // aquí no hay Keystore ni EncryptedSharedPreferences en las dependencias, así que decir
     // "guardada, sin cifrar" es lo honesto en vez de fingir un cifrado que no existe.
     val apiKey: String = "",
-    // Por defecto NO conectado. Estaba en `true`, y como el motor semilla `OllamaConfig()` cuando
-    // aun no hay preferencias guardadas, una instalacion limpia arrancaba diciendo "CONECTADO" en
-    // la terminal sin haber hecho una sola peticion. Solo ClawEngine lo pone a true, y solo tras
-    // una respuesta HTTP real.
+    // false = todavía sin sondear. Este valor de fábrica era el último sitio que afirmaba
+    // "Conectado" sin haber hecho una petición: `ClawEngine` arranca con `OllamaConfig()` cuando no
+    // hay configuración persistida, y la pantalla Terminal leía el badge CONECTADO antes del primer
+    // turno. `PrefsOllamaConfigStore.load()` ya restauraba false por el mismo motivo; ahora la
+    // fábrica coincide con lo que la pantalla afirma (isConnected sólo lo pone a true una inferencia
+    // real, ver ClawEngine.sondaRuntime).
     val isConnected: Boolean = false
 ) {
     companion object {

@@ -69,6 +69,31 @@ private class FakeModelServer {
     fun stop() = server.stop(0)
 }
 
+/**
+ * Repartidor que corta la transferencia: sirve la mitad de los bytes que anuncia el manifiesto y
+ * cierra el stream sin error de lectura. Se responde en chunked (largo desconocido) para que el
+ * lector termine con `-1` limpio en lugar de lanzar: la talla de referencia la da el descriptor
+ * (`ModelDescriptor.sizeBytes`, o sea el manifiesto), no una cabecera HTTP, y así es como el caso
+ * se presentaba en el teléfono. Era el caso que dejaba el progreso colgado en DOWNLOADING para
+ * siempre, sin llamar a `onComplete`.
+ */
+private class TruncatedModelServer(private val servedBytes: Int) {
+    val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+        createContext("/corte.gguf") { exchange ->
+            val bytes = ByteArray(servedBytes) { i -> expectedByte(i) }
+            exchange.sendResponseHeaders(200, 0L)
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        executor = java.util.concurrent.Executors.newFixedThreadPool(1) { runnable ->
+            Thread(runnable).apply { isDaemon = true }
+        }
+        start()
+    }
+
+    val baseUrl: String get() = "http://127.0.0.1:${server.address.port}/corte.gguf"
+    fun stop() = server.stop(0)
+}
+
 private fun descriptor(url: String, id: String = "m-real") = ModelDescriptor(
     id = id,
     name = "Modelo de prueba",
@@ -228,6 +253,38 @@ fun main() = runBlocking {
     val configFabrica = com.example.clawcode.data.model.OllamaConfig()
     check("de fábrica la app no afirma ejecutar modelos en el dispositivo",
         !configFabrica.useOnDeviceLiteRTFallback, "useOnDeviceLiteRTFallback=${configFabrica.useOnDeviceLiteRTFallback}")
+
+    println()
+    println("=== DL-6: transferencia cortada antes de la talla que anuncia el manifiesto ===")
+    val mitad = TOTAL_BYTES / 2
+    val srvCorto = TruncatedModelServer(mitad)
+    val storCorto = ModelStorage(Application())
+    val managerCorto = ModelDownloadManager(storCorto)
+    val modCorto = descriptor(srvCorto.baseUrl, id = "m-cortado")
+    val okCorto = AtomicBoolean(true)
+    val terminoCorto = AtomicBoolean(false)
+    val jobCorto = scope.launch {
+        managerCorto.startOrResumeDownload(modCorto, this) { ok ->
+            okCorto.set(ok); terminoCorto.set(true)
+        }
+    }
+    val snapCorto = awaitStatus(managerCorto, modCorto.id, timeoutMs = 20_000)
+    awaitFlag(terminoCorto, capMs = 5_000L)
+    val llamo = terminoCorto.get()
+    jobCorto.join()
+    check("el progreso sale de DOWNLOADING y pasa a ERROR", snapCorto.status == DownloadStatus.ERROR,
+        "status=${snapCorto.status}")
+    check("onComplete corre y informa fracaso", llamo && !okCorto.get(),
+        "llamo=$llamo ok=${okCorto.get()}")
+    check("dice cuántos bytes llegaron de los que anunciaba el manifiesto",
+        snapCorto.error.contains("$mitad bytes de $TOTAL_BYTES"), snapCorto.error.take(160))
+    check("no se instala un fichero incompleto",
+        !File(storCorto.getModelFolder(modCorto.id), "model.gguf").isFile,
+        storCorto.getModelFolder(modCorto.id).absolutePath)
+    check("el .part se conserva para poder reintentar",
+        storCorto.getDownloadChunkFile(modCorto.id).length() == mitad.toLong(),
+        "part=${storCorto.getDownloadChunkFile(modCorto.id).length()} bytes")
+    srvCorto.stop()
 
     scope.cancel()
     println()

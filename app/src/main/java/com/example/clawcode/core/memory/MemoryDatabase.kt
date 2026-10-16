@@ -20,11 +20,19 @@ abstract class MemoryDatabase : RoomDatabase() {
                     MemoryDatabase::class.java,
                     "claw_memory_db"
                 )
-                    // La v1 cambió de forma (nuevas columnas y PK distinta). No se escribe una
-                    // migración porque no hay nada que migrar: `MemoryDatabase` no tenía ni una
-                    // sola referencia fuera de este paquete, o sea que ninguna build abierta por el
-                    // usuario creó jamás el fichero claw_memory_db. Si en algún dispositivo
-                    // existiera una v1, se reconstruye vacía en vez de reventar al abrir.
+                    // Por qué esta migración destructiva está justificada (y por qué deja de estarlo
+                    // en el siguiente salto):
+                    //  - La v1 cambió de forma (columnas nuevas y PK `key` -> `id`), y no había datos
+                    //    que migrar porque NINGÚN build publicado abrió jamás `claw_memory_db`: en la
+                    //    baseline (14d1494) `MemoryDatabase` sólo era referenciado por
+                    //    `core/memory/MemoryManager.kt`, y `git grep -n MemoryManager 14d1494 -- app/src`
+                    //    fuera de ese fichero da cero resultados, o sea que ni la bóveda ni la base
+                    //    llegaban al usuario. Sin fichero v1 en ningún teléfono, "destructiva" no
+                    //    puede destruir nada; sólo evita reventar si alguien la creó a mano.
+                    //  - La v2 YA es otra situación: se verificó en dispositivo el 15-10 y el fichero
+                    //    `claw_memory_db` existe con notas reales del usuario. Por tanto, al subir a
+                    //    v3 hay que escribir una `Migration(2, 3)` (o `AutoMigration`) y QUITAR esta
+                    //    línea; dejarla borraría la bóveda guardada.
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance
