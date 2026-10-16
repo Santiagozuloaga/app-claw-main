@@ -36,6 +36,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -213,14 +216,25 @@ fun JarvisChatScreen(
                     .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { filePickerLauncher.launch("*/*") }) {
-                    Icon(Icons.Default.AttachFile, contentDescription = "Adjuntar", tint = TextSecondary)
+                // El nombre vive en el contenedor clicable, no en el Icon: uiautomator y TalkBack
+                // leen el nodo que recibe el toque. El Icon queda decorativo para no duplicar la etiqueta.
+                IconButton(
+                    onClick = { filePickerLauncher.launch("*/*") },
+                    modifier = Modifier
+                        .testTag("btn_adjuntar_archivo")
+                        .semantics { contentDescription = "Adjuntar archivo" }
+                ) {
+                    Icon(Icons.Default.AttachFile, contentDescription = null, tint = TextSecondary)
                 }
-                
+
                 TextField(
                     value = inputText,
                     onValueChange = { inputText = it },
-                    modifier = Modifier.weight(1f),
+                    // Sin label visible: sin esta semántica el nodo sale como "edit text, unnamed".
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("input_chat_mensaje")
+                        .semantics { contentDescription = "Campo de mensaje para CLAW" },
                     placeholder = { Text("Mensaje a CLAW...", color = TextMuted) },
                     colors = TextFieldDefaults.colors(
                         focusedContainerColor = Color.Transparent,
@@ -235,8 +249,13 @@ fun JarvisChatScreen(
                 )
 
                 if (inputText.isBlank()) {
-                    IconButton(onClick = { audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }) {
-                        Icon(Icons.Default.Mic, contentDescription = "Voz", tint = TextSecondary)
+                    IconButton(
+                        onClick = { audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                        modifier = Modifier
+                            .testTag("btn_voz")
+                            .semantics { contentDescription = "Dictar un mensaje por voz" }
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = null, tint = TextSecondary)
                     }
                 } else {
                     IconButton(
@@ -249,8 +268,10 @@ fun JarvisChatScreen(
                         modifier = Modifier
                             .size(40.dp)
                             .background(palette.primary, CircleShape)
+                            .testTag("btn_enviar_mensaje")
+                            .semantics { contentDescription = "Enviar mensaje" }
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Enviar", tint = DarkBackground)
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = DarkBackground)
                     }
                 }
             }
