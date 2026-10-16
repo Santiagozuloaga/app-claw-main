@@ -17,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,8 +94,12 @@ fun MemoryScreen(
                                 .border(1.dp, palette.primary, RoundedCornerShape(10.dp))
                                 .size(36.dp)
                                 .testTag("btn_add_memory")
+                                // La etiqueta va en el contenedor clicable, no en el Icon: en el
+                                // volcado de uiautomator el nodo del IconButton y el del Icon salen
+                                // separados, y el del IconButton era uno de los 14 sin nombre.
+                                .semantics { contentDescription = "Añadir memoria" }
                         ) {
-                            Icon(imageVector = Icons.Default.Add, contentDescription = "Añadir Memoria", tint = palette.primary)
+                            Icon(imageVector = Icons.Default.Add, contentDescription = null, tint = palette.primary)
                         }
                     }
 
