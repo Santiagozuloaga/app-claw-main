@@ -382,20 +382,19 @@ fun ClawLiveScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf("Estado Sistema", "Reporte RAM", "Tomar Foto", "Escanear OCR").forEach { prompt ->
+                listOf("Estado Sistema", "Reporte RAM", "Tomar Foto", "OCR (sin motor)").forEach { prompt ->
                     Surface(
                         color = palette.surface,
                         shape = RoundedCornerShape(10.dp),
                         border = androidx.compose.foundation.BorderStroke(1.dp, palette.border),
                         onClick = {
+                            // El motor ya detecta y ejecuta la acción a partir de la frase: llamarla
+                            // también aquí abría la cámara dos veces y repetía el aviso de OCR.
                             when (prompt) {
                                 "Tomar Foto" -> {
-                                    val (lanzada, detalle) = viewModel.mobileActionEngine.executeActionIntent("take_photo_camera", emptyMap())
-                                    resultadoCapturaCamara = if (lanzada) detalle else "Nada lanzado: $detalle"
                                     handleUserVoicePrompt("Toma una foto con la cámara")
                                 }
-                                "Escanear OCR" -> {
-                                    viewModel.mobileActionEngine.executeActionIntent("scan_image_ocr", emptyMap())
+                                "OCR (sin motor)" -> {
                                     handleUserVoicePrompt("Extrae texto con OCR")
                                 }
                                 "Estado Sistema" -> {

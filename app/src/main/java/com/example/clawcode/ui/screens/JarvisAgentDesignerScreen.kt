@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.sp
 import com.example.clawcode.data.model.FileAttachmentItem
 import com.example.clawcode.ui.theme.*
 import com.example.clawcode.viewmodel.ClawViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -39,20 +41,24 @@ fun JarvisAgentDesignerScreen(viewModel: ClawViewModel) {
     val hardware by viewModel.hardwareTelemetry.collectAsState()
 
     // Espacio libre: lectura real de StatFs sobre el directorio de archivos de la app (el mismo
-    // sondeo que hace DiskSpaceManager). Si la llamada falla, no se imprime ninguna cifra.
-    val freeStorageGb = remember(context) {
-        val dir = context.getExternalFilesDir(null) ?: context.filesDir
-        runCatching {
-            val stat = StatFs(dir.absolutePath)
-            (stat.availableBlocksLong * stat.blockSizeLong) / (1024f * 1024f * 1024f)
-        }.getOrNull()
+    // sondeo que hace DiskSpaceManager), fuera del hilo principal. Si falla, no hay cifra.
+    val freeStorageGb by produceState<Float?>(initialValue = null, context) {
+        value = withContext(Dispatchers.IO) {
+            val dir = context.getExternalFilesDir(null) ?: context.filesDir
+            runCatching {
+                val stat = StatFs(dir.absolutePath)
+                (stat.availableBlocksLong * stat.blockSizeLong) / (1024f * 1024f * 1024f)
+            }.getOrNull()
+        }
     }
 
     // Ruta de modelos que usa la app (ModelStorage/DiskSpaceManager). Se muestra sólo como ruta:
     // aquí no se ha escrito ningún peso, así que no se puede verificar integridad de nada.
-    val modelsDirPath = remember(context) {
-        val base = context.getExternalFilesDir(null) ?: context.filesDir
-        java.io.File(base, "models").absolutePath
+    val modelsDirPath by produceState(initialValue = "…", context) {
+        value = withContext(Dispatchers.IO) {
+            val base = context.getExternalFilesDir(null) ?: context.filesDir
+            java.io.File(base, "models").absolutePath
+        }
     }
 
     // Texto ya resuelto para no repetir la comprobación de nullabilidad en la composición.
