@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -270,7 +271,10 @@ fun OpenClawOllamaScreen(viewModel: ClawViewModel) {
                     fontSize = 12.sp
                 )
                 Spacer(modifier = Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
                     // Un boton por proveedor valido, ni uno mas: ofrecer una opcion que el motor
                     // no sepa resolver seria volver al catalogo de capacidades falsas.
                     OllamaConfig.PROVEEDORES.forEach { opcion ->
@@ -286,18 +290,25 @@ fun OpenClawOllamaScreen(viewModel: ClawViewModel) {
                             )
                         ) {
                             Text(
-                                text = if (opcion == OllamaConfig.PROVEEDOR_OLLAMA) "Ollama" else "OpenAI-compatible",
+                                text = OllamaConfig.etiquetaProveedor(opcion),
                                 fontSize = 11.sp
                             )
                         }
                     }
                 }
                 Text(
-                    text = if (proveedor == OllamaConfig.PROVEEDOR_OLLAMA)
-                        "Ollama: usa /api/chat, /api/tags y /api/ps (si sabe cuanto ocupa el modelo cargado)."
-                    else
-                        "OpenAI-compatible: usa /v1/chat/completions. No reporta el modelo cargado, " +
-                                "asi que la tarjeta 'Tokens' seguira diciendo 'sin medir' en esa parte.",
+                    text = when (proveedor) {
+                        OllamaConfig.PROVEEDOR_OLLAMA ->
+                            "Ollama: usa /api/chat, /api/tags y /api/ps (si sabe cuanto ocupa el modelo cargado)."
+                        OllamaConfig.PROVEEDOR_SAGE ->
+                            "SAGE: usa POST /api/chat de tu runtime SAGE (por defecto http://127.0.0.1:8000, " +
+                                    "con adb reverse tcp:8000 tcp:8000). Solo acepta un mensaje: instrucciones e " +
+                                    "historial viajan dentro de el, sin stream, y temperatura/top_p no se aplican. " +
+                                    "El campo Modelo se envia como 'provider' de SAGE ('auto' = elige SAGE)."
+                        else ->
+                            "OpenAI-compatible: usa /v1/chat/completions. No reporta el modelo cargado, " +
+                                    "asi que la tarjeta 'Tokens' seguira diciendo 'sin medir' en esa parte."
+                    },
                     color = TextSecondary,
                     fontSize = 11.sp
                 )
@@ -351,6 +362,8 @@ fun OpenClawOllamaScreen(viewModel: ClawViewModel) {
                                 "No se guardó: ese proveedor no existe en esta build."
                             } else if (proveedor == OllamaConfig.PROVEEDOR_OLLAMA) {
                                 "Guardado: Ollama en $hostUrl (conexión no comprobada)."
+                            } else if (proveedor == OllamaConfig.PROVEEDOR_SAGE) {
+                                "Guardado: SAGE en $hostUrl (conexión no comprobada)."
                             } else {
                                 "Guardado: endpoint OpenAI-compatible en $hostUrl " +
                                         (if (apiKey.isBlank()) "sin API key." else "con API key.")

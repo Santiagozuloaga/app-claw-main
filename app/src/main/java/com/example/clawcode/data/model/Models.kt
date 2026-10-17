@@ -252,11 +252,20 @@ data class OllamaConfig(
     companion object {
         const val PROVEEDOR_OLLAMA = "ollama"
         const val PROVEEDOR_OPENAI = "openai-compatible"
+        const val PROVEEDOR_SAGE = "sage"
 
         /** Los únicos valores que la UI puede ofrecer: nada de aceptar cadenas sueltas. */
-        val PROVEEDORES = listOf(PROVEEDOR_OLLAMA, PROVEEDOR_OPENAI)
+        val PROVEEDORES = listOf(PROVEEDOR_OLLAMA, PROVEEDOR_OPENAI, PROVEEDOR_SAGE)
 
         fun esProveedorValido(valor: String): Boolean = valor in PROVEEDORES
+
+        /** Un valor desconocido se muestra tal cual: disfrazarlo de uno conocido sería mentir. */
+        fun etiquetaProveedor(valor: String): String = when (valor) {
+            PROVEEDOR_OLLAMA -> "Ollama"
+            PROVEEDOR_OPENAI -> "OpenAI-compatible"
+            PROVEEDOR_SAGE -> "SAGE"
+            else -> valor
+        }
     }
 }
 

@@ -52,6 +52,7 @@ SRC=(
   "$APP/engine/OllamaClient.kt"
   "$APP/engine/ProveedorInferencia.kt"
   "$APP/engine/OpenAiCompatibleClient.kt"
+  "$APP/engine/SageClient.kt"
   "$APP/ui/util/MarkdownInline.kt"
   "$APP/engine/voice/GatePalabraClave.kt"
   "$APP/viewmodel/ClawViewModel.kt"
@@ -95,6 +96,8 @@ SRC=(
   "$V/VerifyMarkdown.kt"
   "$V/VerifySha256.kt"
   "$V/VerifyProviders.kt"
+  # Adaptador SAGE contra un servidor falso con el contrato de sage_runtime/web/server.py:577.
+  "$V/VerifySage.kt"
   "$V/VerifyVoiceGate.kt"
   "$V/VerifyConnectors.kt"
   # Arnés del barrido de mentiras de motor en engine/** (auditoría 15-10): saludo, semillas de hora,

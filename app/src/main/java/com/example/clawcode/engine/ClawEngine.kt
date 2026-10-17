@@ -473,7 +473,7 @@ class ClawEngine(
 
         // Diagnostic trace log 3: Model Inference Output
         val inferenceLogMessage = inferenceReply?.let { reply ->
-            "[MODEL_RESPONSE_GENERATED] Inferencia REAL vía Ollama ${_ollamaConfig.value.hostUrl} | " +
+            "[MODEL_RESPONSE_GENERATED] Inferencia REAL vía ${OllamaConfig.etiquetaProveedor(_ollamaConfig.value.proveedor)} ${_ollamaConfig.value.hostUrl} | " +
                     "modelo='${reply.model}' | ${"%.2f".format(reply.tokensPerSecond)} t/s | " +
                     "latencia=${reply.latencyMs}ms | tokens=${reply.promptTokens} entrada / ${reply.completionTokens} salida | " +
                     "stop=${reply.stopReason}"
@@ -1588,8 +1588,15 @@ class ClawEngine(
 
     private suspend fun runRuntimeDiagnosticSuite(): String {
         val config = _ollamaConfig.value
+        val etiqueta = OllamaConfig.etiquetaProveedor(config.proveedor)
         val startedAt = System.currentTimeMillis()
-        val probe = hostProbeClient.listCompletionModels(config.hostUrl)
+        // El sondeo corto de /api/tags sólo vale para Ollama: con otro proveedor preguntaba a una
+        // ruta que ese servidor no tiene y declaraba caído un runtime que sí respondía.
+        val probe = if (config.proveedor == OllamaConfig.PROVEEDOR_OLLAMA) {
+            hostProbeClient.listCompletionModels(config.hostUrl)
+        } else {
+            cerebroActivo().listCompletionModels(config.hostUrl)
+        }
         val elapsedMs = System.currentTimeMillis() - startedAt
         val localModels = probe.getOrNull()?.filterNot { it.isCloudStub }.orEmpty()
 
@@ -1615,7 +1622,7 @@ class ClawEngine(
 
         val measuredTps = _hardwareTelemetry.value.tokensPerSecond
         val inferenceLine = " • Última inferencia medida: " +
-                if (measuredTps > 0f) "%.2f t/s vía Ollama".format(measuredTps)
+                if (measuredTps > 0f) "%.2f t/s vía $etiqueta".format(measuredTps)
                 else "ninguna todavía (no se ha enviado ningún turno)"
 
         val webhookLine = " • Webhook OpenClaw: " +
@@ -1626,7 +1633,7 @@ class ClawEngine(
             " • Overall: el chat puede invocar inferencia REAL en este momento."
         } else {
             " • Overall: sin runtime local accesible; el chat emitirá la reserva estática hasta " +
-                    "que Ollama responda en ${config.hostUrl}."
+                    "que $etiqueta responda en ${config.hostUrl}."
         }
 
         return "[DIAGNOSTIC SUITE RUNNER]\n" +
@@ -1839,17 +1846,23 @@ class ClawEngine(
      */
     private fun cerebroActivo(): ProveedorInferencia {
         val config = _ollamaConfig.value
-        if (config.proveedor != OllamaConfig.PROVEEDOR_OPENAI) return ollamaClient
+        if (config.proveedor != OllamaConfig.PROVEEDOR_OPENAI && config.proveedor != OllamaConfig.PROVEEDOR_SAGE) {
+            return ollamaClient
+        }
 
         val clave = config.proveedor + "|" + config.hostUrl + "|" + config.apiKey
         cerebroAlterno?.let { if (cerebroAlternoClave == clave) return it }
         return synchronized(this) {
             cerebroAlterno?.let { if (cerebroAlternoClave == clave) return it }
-            val nuevo = OpenAiCompatibleClient(
-                apiKey = config.apiKey,
-                connectTimeoutSeconds = 10,
-                readTimeoutSeconds = 240
-            )
+            val nuevo = if (config.proveedor == OllamaConfig.PROVEEDOR_SAGE) {
+                SageClient(connectTimeoutSeconds = 10, readTimeoutSeconds = 240)
+            } else {
+                OpenAiCompatibleClient(
+                    apiKey = config.apiKey,
+                    connectTimeoutSeconds = 10,
+                    readTimeoutSeconds = 240
+                )
+            }
             cerebroAlterno = nuevo
             cerebroAlternoClave = clave
             nuevo
@@ -1914,8 +1927,8 @@ class ClawEngine(
     private fun initialTools() = listOf(
         McpTool("tool-1", "Mobile_Action_Dispatcher", "Lanza Intents nativos de Android cuando el sistema los resuelve.", "MobileActions", true, 0, 0),
         McpTool("tool-2", "OpenClaw_WhatsApp_Bridge", "[NO CONECTADO] Ningún webhook de WhatsApp entra en esta build: la demo local no abre conexiones.", "Messaging", false, 0, 0),
-        McpTool("tool-3", "Ollama_Qwen3_5_Connector", "Cliente HTTP real contra el proveedor seleccionado en Ajustes: /api/chat de Ollama o " +
-            "/v1/chat/completions compatible con OpenAI. Ninguno de los dos ejecuta pesos dentro del teléfono.", "AI Models", true, 0, 0),
+        McpTool("tool-3", "Ollama_Qwen3_5_Connector", "Cliente HTTP real contra el proveedor seleccionado en Ajustes: /api/chat de Ollama, " +
+            "/v1/chat/completions compatible con OpenAI o /api/chat de SAGE. Ninguno ejecuta pesos dentro del teléfono.", "AI Models", true, 0, 0),
         McpTool("tool-4", "FunctionGemma_LiteRT_Fallback", "[NO DISPONIBLE] Ejecutar FunctionGemma 270M dentro del teléfono: esta build no carga ningún modelo en el proceso.", "LiteRT", false, 0, 0),
         McpTool("tool-5", "GitHub_MCP_Bridge", "[SIN CREDENCIAL] Ninguna llamada a la API de GitHub sale de esta app: no hay PRs, issues ni ramas.", "Integrations", false, 0, 0),
         McpTool("tool-6", "Notion_MCP_Connector", "[SIN CREDENCIAL] El token de Notion es un placeholder; no se sincroniza ninguna página.", "Integrations", false, 0, 0),
