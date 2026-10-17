@@ -22,6 +22,9 @@ interface ChatHistoryStore {
     fun load(): List<ChatMessage>
     fun save(messages: List<ChatMessage>)
 
+    /** Quita el historial guardado. Borrar una conversación sin esto dejaría los textos en disco. */
+    fun borrar()
+
     /**
      * Registros que la última [load] no pudo devolver (campo obligatorio ausente, o remitente que el
      * motor no lee). 0 = no se perdió ninguno. Sin este contador un `load()` sobre un blob corrupto
@@ -42,9 +45,17 @@ class InMemoryChatHistoryStore : ChatHistoryStore {
     override fun save(messages: List<ChatMessage>) {
         guardado = messages
     }
+
+    override fun borrar() {
+        guardado = emptyList()
+    }
 }
 
-class PrefsChatHistoryStore(context: Context) : ChatHistoryStore {
+class PrefsChatHistoryStore(
+    context: Context,
+    // Cada conversación guarda su hilo bajo su propia clave; "mensajes" es la del hilo único de antes.
+    private val clave: String = "mensajes"
+) : ChatHistoryStore {
 
     private val prefs = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -53,8 +64,12 @@ class PrefsChatHistoryStore(context: Context) : ChatHistoryStore {
 
     override fun registrosDescartados(): Int = descartados
 
+    override fun borrar() {
+        prefs.edit().remove(clave).apply()
+    }
+
     override fun load(): List<ChatMessage> {
-        val crudo = prefs.getString(KEY_MESSAGES, null)
+        val crudo = prefs.getString(clave, null)
         if (crudo == null || crudo.isBlank()) {
             descartados = 0
             return emptyList()
@@ -77,7 +92,7 @@ class PrefsChatHistoryStore(context: Context) : ChatHistoryStore {
         // pantalla daba a entender.
         val recuperables = messages.filter { it.sender in CHAT_SENDERS_CONSERVADOS }
         val recortado = recuperables.asReversed().take(MAX_MENSAJES).reversed()
-        prefs.edit().putString(KEY_MESSAGES, recortado.joinToString(CAMPO) { codificarLinea(it) }).apply()
+        prefs.edit().putString(clave, recortado.joinToString(CAMPO) { codificarLinea(it) }).apply()
     }
 
     private fun codificarLinea(mensaje: ChatMessage): String = listOf(
@@ -119,7 +134,6 @@ class PrefsChatHistoryStore(context: Context) : ChatHistoryStore {
 
     private companion object {
         const val PREFS_NAME = "claw_chat_history"
-        const val KEY_MESSAGES = "mensajes"
         const val SEPARDOR = "|"
         const val CAMPO = "\u0001"
         const val MAX_MENSAJES = 60

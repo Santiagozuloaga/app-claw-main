@@ -19,9 +19,14 @@ class ClawViewModel(application: Application) : AndroidViewModel(application) {
     // dentro de la llamada, no habría forma de leer el informe de esa carga.
     private val chatStore = com.example.clawcode.core.storage.PrefsChatHistoryStore(application)
 
+    // Declarado antes que `engine`: el motor migra el hilo único a la primera conversación en su
+    // `init`, y necesita el almacén puesto en el constructor para poder hacerlo.
+    private val sesionesStore = com.example.clawcode.core.storage.PrefsSesionesChatStore(application)
+
     val engine = ClawEngine(
         configStore = com.example.clawcode.core.storage.PrefsOllamaConfigStore(application),
-        chatStore = chatStore
+        chatStore = chatStore,
+        sesionesStore = sesionesStore
     )
     val mobileActionEngine = MobileActionEngine(application.applicationContext)
 
@@ -101,6 +106,25 @@ class ClawViewModel(application: Application) : AndroidViewModel(application) {
         SharingStarted.WhileSubscribed(5000),
         null
     )
+
+    val sesiones = engine.sesiones.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        engine.sesiones.value
+    )
+
+    val sesionActiva = engine.sesionActiva.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        engine.sesionActiva.value
+    )
+
+    /** false = el motor rechazó el cambio (hay inferencia en vuelo) o no hay almacén de sesiones. */
+    fun nuevaSesion(): Boolean = engine.nuevaSesion()
+
+    fun abrirSesion(id: String): Boolean = engine.abrirSesion(id)
+
+    fun borrarSesion(id: String): Boolean = engine.borrarSesion(id)
 
     val hardwareTelemetry = engine.hardwareTelemetry.stateIn(
         viewModelScope,
@@ -194,11 +218,13 @@ class ClawViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Añade una línea medida a la consola. `appendConsoleLog` del motor es privado y este es el
      * único punto público que tiene; el nombre del método del motor viene de los logs de
-     * demostración, pero el texto que se escribe aquí no está simulado: el número lo produjo
-     * [chatStore] al decodificar el blob real de `claw_chat_history`.
+     * demostración, pero el texto que se escribe aquí no está simulado: el número lo contó el
+     * propio almacén de historial al decodificar el blob real de `claw_chat_history`.
      */
     private fun informarDescartesDeHistorial() {
-        val descartados = chatStore.registrosDescartados()
+        // Con conversaciones, el hilo que se leyó es el de la sesión activa, no la clave legacy:
+        // preguntar por chatStore daría 0 justo cuando sí se perdió algo.
+        val descartados = engine.registrosDescartadosHistorial()
         if (descartados > 0) {
             engine.injectSimulatedLog(
                 "HISTORY_LOAD",

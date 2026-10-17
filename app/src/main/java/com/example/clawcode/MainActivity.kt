@@ -1,6 +1,7 @@
 package com.example.clawcode
 
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -102,10 +103,11 @@ fun MainAppScreen(viewModel: ClawViewModel) {
     var tabStack by remember { mutableStateOf(listOf(initialTab)) }
 
     val jarvisModfile by viewModel.jarvisModfile.collectAsStateWithLifecycle()
-    // El rótulo del cajón y la lista de "recientes" salen ahora del estado real del motor:
-    // ollamaConfig.modelName (persistido por PrefsOllamaConfigStore) y chatMessages.
+    // El rótulo del cajón sale de ollamaConfig.modelName (persistido por PrefsOllamaConfigStore);
+    // la lista de conversaciones, de las sesiones reales del motor.
     val ollamaConfig by viewModel.ollamaConfig.collectAsStateWithLifecycle()
-    val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
+    val sesiones by viewModel.sesiones.collectAsStateWithLifecycle()
+    val sesionActiva by viewModel.sesionActiva.collectAsStateWithLifecycle()
     val consoleLogs by viewModel.consoleLogs.collectAsStateWithLifecycle()
     val drawerAvatarIcon = remember(jarvisModfile.selectedAvatarId) {
         when (jarvisModfile.selectedAvatarId) {
@@ -197,6 +199,17 @@ fun MainAppScreen(viewModel: ClawViewModel) {
                     // "+ Nuevo Chat" Button (Gemini / Claude Style)
                     Button(
                         onClick = {
+                            // D9: ya no es sólo un navigateTo al hilo único. Crea una conversación
+                            // con su propio historial; con un turno en vuelo el motor la rechaza y
+                            // hay que decirlo, porque abrir el chat sin sesión nueva parece que sí fue.
+                            if (!viewModel.nuevaSesion()) {
+                                Toast.makeText(
+                                    context,
+                                    "No se creó la conversación: hay una inferencia en curso " +
+                                        "(se explica en la consola).",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
                             navigateTo(NavigationTab.JARVIS_AGENT)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = NeonEmerald),
@@ -204,6 +217,7 @@ fun MainAppScreen(viewModel: ClawViewModel) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 8.dp)
+                            .testTag("btn_nueva_sesion")
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(imageVector = Icons.Default.Add, contentDescription = "Nuevo Chat", tint = Color.Black)
@@ -214,11 +228,11 @@ fun MainAppScreen(viewModel: ClawViewModel) {
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Historial real del chat. Esta app tiene UN solo hilo (engine.chatMessages):
-                    // antes la lista traía 4 títulos inventados y pulsarlos no cargaba nada, así que
-                    // el rótulo deja de prometer "conversaciones" y los títulos salen de los mensajes.
+                    // Conversaciones reales del motor. Antes esta lista pintaba 4 títulos inventados
+                    // que no cargaban nada; ahora cada fila es una sesión con su propio hilo, y la
+                    // marca de modelo sólo aparece si un turno de verdad se sirvió con él.
                     Text(
-                        text = "💬 ÚLTIMOS MENSAJES ENVIADOS",
+                        text = "💬 CONVERSACIONES (${sesiones.size})",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextMuted,
@@ -226,41 +240,72 @@ fun MainAppScreen(viewModel: ClawViewModel) {
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
                     )
 
-                    val recentChats = chatMessages
-                        .filter { it.sender == "USER" }
-                        .takeLast(4)
-                        .reversed()
-                        .map { it.text.replace("\n", " ").take(46) }
-
-                    if (recentChats.isEmpty()) {
+                    if (sesiones.isEmpty()) {
                         Text(
-                            text = "Sin mensajes en el historial todavía.",
+                            text = "Sin conversaciones todavía.",
                             fontSize = 11.sp,
                             color = TextMuted,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
 
-                    recentChats.forEach { chatTitle ->
+                    sesiones.forEach { sesion ->
+                        val activa = sesion.id == sesionActiva
                         NavigationDrawerItem(
                             label = {
-                                Text(
-                                    text = chatTitle,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    color = TextSecondary
+                                Column {
+                                    Text(
+                                        text = sesion.titulo,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        color = if (activa) TextPrimary else TextSecondary
+                                    )
+                                    Text(
+                                        text = if (sesion.modelo.isBlank()) "sin turnos" else "modelo: ${sesion.modelo}",
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        color = TextMuted
+                                    )
+                                }
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Default.ChatBubbleOutline,
+                                    contentDescription = null,
+                                    tint = if (activa) NeonEmerald else TextMuted,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             },
-                            icon = { Icon(imageVector = Icons.Default.ChatBubbleOutline, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp)) },
-                            selected = false,
+                            selected = activa,
                             onClick = {
-                                // Abre el único chat que existe; no "carga una conversación" por título.
+                                if (!viewModel.abrirSesion(sesion.id)) {
+                                    Toast.makeText(
+                                        context,
+                                        "No se cambió de conversación: hay una inferencia en curso.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
                                 navigateTo(NavigationTab.JARVIS_AGENT)
+                            },
+                            badge = {
+                                IconButton(
+                                    onClick = { viewModel.borrarSesion(sesion.id) },
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .testTag("btn_borrar_sesion_${sesion.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "Borrar ${sesion.titulo}",
+                                        tint = RedError,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             },
                             colors = NavigationDrawerItemDefaults.colors(
                                 unselectedContainerColor = Color.Transparent
                             ),
-                            modifier = Modifier.height(40.dp)
+                            modifier = Modifier.height(56.dp).testTag("sesion_${sesion.id}")
                         )
                     }
 

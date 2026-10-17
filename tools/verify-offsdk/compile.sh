@@ -43,6 +43,7 @@ SRC=(
   "$APP/core/storage/ModelStorage.kt"
   "$APP/core/storage/OllamaConfigStore.kt"
   "$APP/core/storage/ChatHistoryStore.kt"
+  "$APP/core/storage/SesionesChatStore.kt"
   "$APP/core/telemetry/SystemMonitor.kt"
   "$APP/core/memory/MemoryStore.kt"
   # DiskSpaceManager entra en el arnés porque VerifyDiskSpace mide el borrado de caché sobre
@@ -85,6 +86,8 @@ SRC=(
   "$V/VerifySystemMonitor.kt"
   "$V/VerifyDownload.kt"
   "$V/VerifyChatHistory.kt"
+  # D9: conversaciones múltiples con historial y modelo por sesión, y migración del hilo único.
+  "$V/VerifySesiones.kt"
   "$V/VerifyMemory.kt"
   "$V/VerifyEventBus.kt"
   # Cáscaras de core/ sin instanciadores y valores de fábrica que afirman mediciones; y la

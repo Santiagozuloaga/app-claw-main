@@ -136,6 +136,7 @@ interface SharedPreferences {
     interface Editor {
         fun putString(key: String, value: String?): SharedPreferences.Editor
         fun putBoolean(key: String, value: Boolean): SharedPreferences.Editor
+        fun remove(key: String): SharedPreferences.Editor
         fun apply()
     }
 }
@@ -179,8 +180,11 @@ private class FakeSharedPreferences(
         override fun putBoolean(key: String, value: Boolean): SharedPreferences.Editor =
             apply { pending[key] = value }
 
+        override fun remove(key: String): SharedPreferences.Editor =
+            apply { pending[key] = null }
+
         override fun apply() {
-            backing.putAll(pending)
+            pending.forEach { (k, v) -> if (v == null) backing.remove(k) else backing[k] = v }
         }
     }
 }

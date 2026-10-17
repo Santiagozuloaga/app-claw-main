@@ -127,6 +127,32 @@ fun main() {
     plain.stop()
 
     println()
+    println("=== AR-F: una acción detectada que FALLA se declara, no se calla ===")
+    val fallo = RecordingOllama()
+    val falloEngine = engineFor(fallo.baseUrl)
+    runBlocking { falloEngine.sendChatMessage("FALLA: extrae texto con OCR", null, null, MobileActionEngine(Context())) }
+    val falloReply = jarvisTurn(falloEngine)?.text.orEmpty()
+    val falloPrompt = fallo.prompts.firstOrNull().orEmpty()
+    check("AR-F1 la burbuja abre con la acción NO ejecutada y su motivo real",
+        falloReply.startsWith("Acción NO ejecutada en el dispositivo: 'scan_image_ocr'") &&
+                falloReply.contains("Ninguna imagen llegó a OCR"), falloReply.take(140))
+    check("AR-F2 el modelo recibe que la acción FALLÓ y que no invente su resultado",
+        falloPrompt.contains("intentada y FALLIDA: scan_image_ocr") && falloPrompt.contains("No afirmes que se ejecutó"),
+        falloPrompt.take(160))
+    check("AR-F3 el prompt no dice 'ya ejecutada' de algo que falló",
+        !falloPrompt.contains("Acción del sistema ya ejecutada"), "sin 'ya ejecutada'")
+    check("AR-F4 el mensaje no queda marcado como acción ejecutada",
+        jarvisTurn(falloEngine)?.isActionExecuted == false, "isActionExecuted=${jarvisTurn(falloEngine)?.isActionExecuted}")
+    check("AR-F5 la respuesta del modelo va debajo de la cabecera", falloReply.contains("LISTO-DESDE-EL-MODELO"), "modelo presente")
+
+    runBlocking { falloEngine.sendChatMessage("FALTA: manda un correo", null, null, MobileActionEngine(Context())) }
+    val faltaReply = jarvisTurn(falloEngine)?.text.orEmpty()
+    check("AR-F6 un dato que falta nombra la acción real, no 'falta_datos'",
+        faltaReply.startsWith("Acción NO ejecutada en el dispositivo: 'open_gmail_compose'") &&
+                faltaReply.contains("falta el destinatario"), faltaReply.take(140))
+    fallo.stop()
+
+    println()
     println("=== AR-4: el chat ya no afirma que un puente MCP reconfigurado existe ===")
     val bridgeFake = RecordingOllama()
     val bridgeEngine = engineFor(bridgeFake.baseUrl)

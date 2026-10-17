@@ -20,7 +20,10 @@ class ClawEngine(
     private val ollamaClient: ProveedorInferencia = OllamaClient(),
     private val configStore: com.example.clawcode.core.storage.OllamaConfigStore =
         com.example.clawcode.core.storage.InMemoryOllamaConfigStore(),
-    private val chatStore: com.example.clawcode.core.storage.ChatHistoryStore? = null
+    private val chatStore: com.example.clawcode.core.storage.ChatHistoryStore? = null,
+    // D9: cada conversación tiene su propio hilo y su modelo. Con null (arneses que sólo usan el
+    // hilo único) el motor se comporta exactamente como antes.
+    private val sesionesStore: com.example.clawcode.core.storage.SesionesChatStore? = null
 ) {
 
     // SimpleDateFormat no es seguro entre hilos: los deltas del stream y el cierre de turno se
@@ -75,16 +78,170 @@ class ClawEngine(
     private val _chatMessages = MutableStateFlow<List<ChatMessage>>(initialChatMessages())
     val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
 
+    private val _sesiones = MutableStateFlow<List<com.example.clawcode.core.storage.SesionChat>>(emptyList())
+    val sesiones: StateFlow<List<com.example.clawcode.core.storage.SesionChat>> = _sesiones.asStateFlow()
+
+    private val _sesionActiva = MutableStateFlow<String?>(null)
+    val sesionActiva: StateFlow<String?> = _sesionActiva.asStateFlow()
+
+    // Registros que la última carga de historial no pudo devolver. Lo reporta el almacén que
+    // sirvió el hilo (el de la sesión o el legacy), nunca un contador escrito a mano.
+    private var descartadosEnCarga = 0
+
+    fun registrosDescartadosHistorial(): Int = descartadosEnCarga
+
     init {
-        // Un historial guardado sustituye a la semilla de arranque (no se duplica) y llega vacío
-        // tras un borrado, así que el orden de los turnos se conserva entre reinicios.
-        chatStore?.load()?.filter { it.sender == "USER" || it.sender == "JARVIS" }?.let { guardado ->
-            if (guardado.isNotEmpty()) _chatMessages.value = guardado
+        val store = sesionesStore
+        if (store == null) {
+            // Un historial guardado sustituye a la semilla de arranque (no se duplica) y llega vacío
+            // tras un borrado, así que el orden de los turnos se conserva entre reinicios.
+            chatStore?.load()?.filter { it.sender == "USER" || it.sender == "JARVIS" }?.let { guardado ->
+                if (guardado.isNotEmpty()) _chatMessages.value = guardado
+            }
+            descartadosEnCarga = chatStore?.registrosDescartados() ?: 0
+        } else {
+            val sesionesGuardadas = asegurarPrimeraSesion(store)
+            val activa = store.idActiva()?.takeIf { id -> sesionesGuardadas.any { it.id == id } }
+                ?: sesionesGuardadas.last().id
+            _sesiones.value = sesionesGuardadas
+            _sesionActiva.value = activa
+            val hilo = store.historial(activa)
+            val turnos = hilo.load().filter { it.sender in com.example.clawcode.core.storage.CHAT_SENDERS_CONSERVADOS }
+            descartadosEnCarga = hilo.registrosDescartados()
+            if (turnos.isNotEmpty()) _chatMessages.value = turnos
+            aplicarModeloDeSesion(sesionesGuardadas.first { it.id == activa }.modelo)
         }
     }
 
+    /**
+     * El hilo único de antes no puede quedar invisible: la primera vez que la app arranca con
+     * conversaciones, esos turnos se convierten en la primera conversación y la clave legacy se
+     * borra para que no queden dos copias de la misma charla en disco.
+     */
+    private fun asegurarPrimeraSesion(
+        store: com.example.clawcode.core.storage.SesionesChatStore
+    ): List<com.example.clawcode.core.storage.SesionChat> {
+        store.listar().let { if (it.isNotEmpty()) return it }
+        val legado = chatStore?.load().orEmpty()
+            .filter { it.sender in com.example.clawcode.core.storage.CHAT_SENDERS_CONSERVADOS }
+        val primera = com.example.clawcode.core.storage.SesionChat(
+            id = nuevoIdDeSesion(),
+            titulo = tituloDeSesion(legado.firstOrNull { it.sender == "USER" }?.text)
+        )
+        store.guardar(listOf(primera))
+        store.marcarActiva(primera.id)
+        store.historial(primera.id).save(legado)
+        if (legado.isNotEmpty()) {
+            chatStore?.borrar()
+            appendConsoleLog(
+                "CHAT_SESSION",
+                "[MIGRACION] El historial de un solo hilo (${legado.size} turnos) pasó a ser la " +
+                        "conversación '${primera.titulo}'. La copia antigua en preferencias se borró."
+            )
+        }
+        return store.listar()
+    }
+
+    private fun nuevoIdDeSesion(): String = "s-" + UUID.randomUUID().toString().take(8)
+
+    private fun tituloDeSesion(texto: String?): String =
+        texto?.replace("\n", " ")?.trim()?.take(46)?.takeIf { it.isNotBlank() } ?: "Chat nuevo"
+
+    /**
+     * Cambiar de conversación o crear una nueva mientras el runtime está respondiendo escribiría
+     * el turno que llega en otra sesión (las acciones rápidas publican en el chat sin tomar el
+     * mutex del turno), así que se rechaza y se dice por qué en la consola.
+     */
+    private fun turnoEnCurso(): Boolean =
+        chatTurnMutex.isLocked || _chatAwaitingRuntime.value != null || _isCompacting.value
+
+    private fun bloqueadoPorTurno(accion: String): Boolean {
+        if (!turnoEnCurso()) return false
+        appendConsoleLog(
+            "CHAT_SESSION",
+            "[BLOQUEADO] '$accion' ignorada: hay inferencia en curso y la respuesta llegaría a otra " +
+                    "conversación. Espera a que termine el turno."
+        )
+        return true
+    }
+
+    /** Crea una conversación vacía y la deja activa. Devuelve false si no hay almacén o hay turno en vuelo. */
+    fun nuevaSesion(): Boolean {
+        val store = sesionesStore ?: return false
+        if (bloqueadoPorTurno("nueva sesión")) return false
+        val sesion = com.example.clawcode.core.storage.SesionChat(nuevoIdDeSesion(), "Chat nuevo")
+        store.guardar(store.listar() + sesion)
+        store.marcarActiva(sesion.id)
+        _sesiones.value = store.listar()
+        _sesionActiva.value = sesion.id
+        _chatMessages.value = initialChatMessages()
+        persistirHistorial()
+        return true
+    }
+
+    /** Cambia el hilo visible al de otra conversación y recupera el modelo con el que respondía. */
+    fun abrirSesion(id: String): Boolean {
+        val store = sesionesStore ?: return false
+        val sesion = store.listar().firstOrNull { it.id == id } ?: return false
+        if (id == _sesionActiva.value) return true
+        if (bloqueadoPorTurno("abrir conversación")) return false
+        store.marcarActiva(id)
+        _sesionActiva.value = id
+        val hilo = store.historial(id)
+        val turnos = hilo.load().filter { it.sender in com.example.clawcode.core.storage.CHAT_SENDERS_CONSERVADOS }
+        descartadosEnCarga = hilo.registrosDescartados()
+        _chatMessages.value = if (turnos.isNotEmpty()) turnos else initialChatMessages()
+        aplicarModeloDeSesion(sesion.modelo)
+        return true
+    }
+
+    /** Borra una conversación y su historial en disco. Si era la activa, abre la siguiente. */
+    fun borrarSesion(id: String): Boolean {
+        val store = sesionesStore ?: return false
+        if (bloqueadoPorTurno("borrar conversación")) return false
+        val todas = store.listar()
+        val restantes = todas.filterNot { it.id == id }
+        if (restantes.size == todas.size) return false
+        store.historial(id).borrar()
+        store.guardar(restantes)
+        _sesiones.value = restantes
+        appendConsoleLog("CHAT_SESSION", "[BORRADA] Conversación '${todas.first { it.id == id }.titulo}' eliminada con su historial.")
+        if (_sesionActiva.value != id) return true
+        if (restantes.isEmpty()) return nuevaSesion()
+        return abrirSesion(restantes.last().id)
+    }
+
+    private fun aplicarModeloDeSesion(modelo: String) {
+        if (modelo.isBlank() || modelo == _ollamaConfig.value.modelName) return
+        val previo = _ollamaConfig.value.modelName
+        _ollamaConfig.update { it.copy(modelName = modelo) }
+        configStore.save(_ollamaConfig.value)
+        com.example.clawcode.core.EventBus.tryPublish(
+            com.example.clawcode.core.AppEvent.ModelChanged(modelo)
+        )
+        appendConsoleLog(
+            "CHAT_SESSION",
+            "[MODELO_DE_SESION] '$previo' -> '$modelo': la conversación recuerda el modelo con el que respondió."
+        )
+    }
+
+    /** Título y modelo de la conversación activa, sólo con datos de turnos realmente servidos. */
+    private fun actualizarSesionTrasTurno(modeloServido: String?) {
+        val store = sesionesStore ?: return
+        val id = _sesionActiva.value ?: return
+        val actual = store.listar().firstOrNull { it.id == id } ?: return
+        val titulo = tituloDeSesion(_chatMessages.value.firstOrNull { it.sender == "USER" }?.text)
+        val modelo = modeloServido?.takeIf { it.isNotBlank() } ?: actual.modelo
+        if (titulo == actual.titulo && modelo == actual.modelo) return
+        store.guardar(store.listar().map { if (it.id == id) it.copy(titulo = titulo, modelo = modelo) else it })
+        _sesiones.value = store.listar()
+    }
+
     private fun persistirHistorial() {
-        chatStore?.save(_chatMessages.value)
+        val id = _sesionActiva.value
+        val store = sesionesStore
+        if (store != null && id != null) store.historial(id).save(_chatMessages.value)
+        else chatStore?.save(_chatMessages.value)
     }
 
     private val _hardwareTelemetry = MutableStateFlow(HardwareTelemetry())
@@ -390,6 +547,11 @@ class ClawEngine(
             } else {
                 "${groundingContextPrefix}Acción ejecutada en el dispositivo: '$finalActionName' (${params.values.firstOrNull() ?: ""}).\nResultado: $finalResultMsg"
             }
+        } else if (finalActionName.isNotBlank()) {
+            // Una acción detectada que falla se callaba: el turno llegaba al modelo como si nada y
+            // "Extrae texto con OCR" recibía un texto reconocido inventado sobre una imagen que no existe.
+            val accionVisible = if (finalActionName == "falta_datos") params["accion"] ?: finalActionName else finalActionName
+            "${groundingContextPrefix}Acción NO ejecutada en el dispositivo: '$accionVisible'.\nMotivo: $finalResultMsg"
         } else null
 
         // Cuando una acción del SO tuvo éxito la rama respondía SOLO con la plantilla de arriba:
@@ -405,8 +567,14 @@ class ClawEngine(
             pendingSeparator = "\n\n"
             val (modelText, modelAnswered) = askModelWithRealContext(
                 actionLabel = finalActionName,
-                prompt = "$text\n\nAcción del sistema ya ejecutada: $finalActionName\n" +
-                        "Parametros: $params\nResultado devuelto por el sistema: $finalResultMsg",
+                prompt = if (finalSuccess) {
+                    "$text\n\nAcción del sistema ya ejecutada: $finalActionName\n" +
+                            "Parametros: $params\nResultado devuelto por el sistema: $finalResultMsg"
+                } else {
+                    "$text\n\nAcción del sistema intentada y FALLIDA: $finalActionName\n" +
+                            "Parametros: $params\nMotivo devuelto por el sistema: $finalResultMsg\n" +
+                            "No afirmes que se ejecutó ni inventes su resultado."
+                },
                 measuredFallback = actionReportText,
                 turnLabel = "Turno con acción",
                 onToken = onStreamedToken
@@ -469,6 +637,7 @@ class ClawEngine(
             }
         }
         persistirHistorial()
+        actualizarSesionTrasTurno(inferenceReply?.model)
         com.example.clawcode.core.EventBus.tryPublish(com.example.clawcode.core.AppEvent.ClawMessageGenerated(jarvisResponseText))
 
         // Diagnostic trace log 3: Model Inference Output

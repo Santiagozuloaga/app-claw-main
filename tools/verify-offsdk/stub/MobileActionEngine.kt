@@ -17,21 +17,26 @@ class MobileActionEngine(private val context: Context) {
     // Gancho del arnés: un prompt que empieza por "EXECUTA:" simula que el motor REAL detecta
     // una intención y que el intent del SO tiene éxito. Sin ese prefijo el comportamiento sigue
     // siendo el del stub original (sin intención), así que no altera las pruebas ya escritas.
+    // "FALLA:" y "FALTA:" reproducen los dos fracasos reales: OCR sin imagen y un dato que falta.
     fun parseNaturalLanguageToFunctionCall(prompt: String): Pair<String, Map<String, String>> =
-        if (prompt.startsWith("EXECUTA:")) {
-            "abrir_app" to mapOf("app" to prompt.removePrefix("EXECUTA:").trim())
-        } else {
-            "" to emptyMap()
+        when {
+            prompt.startsWith("EXECUTA:") -> "abrir_app" to mapOf("app" to prompt.removePrefix("EXECUTA:").trim())
+            prompt.startsWith("FALLA:") -> "scan_image_ocr" to emptyMap()
+            prompt.startsWith("FALTA:") -> "falta_datos" to mapOf("accion" to "open_gmail_compose", "falta" to "el destinatario")
+            else -> "" to emptyMap()
         }
 
     fun executeActionIntent(
         actionName: String,
         params: Map<String, String>
     ): Pair<Boolean, String> =
-        if (actionName.isBlank()) {
-            false to "stub"
-        } else {
-            true to "Intent resuelta: $actionName (${params["app"] ?: "-"})"
+        when {
+            actionName.isBlank() -> false to "stub"
+            actionName == "scan_image_ocr" ->
+                false to "Ninguna imagen llegó a OCR en esta ruta: no hay texto reconocido que informar."
+            actionName == "falta_datos" ->
+                false to "No se ejecutó '${params["accion"]}': falta ${params["falta"]}. La app no rellena ese dato por su cuenta."
+            else -> true to "Intent resuelta: $actionName (${params["app"] ?: "-"})"
         }
 
     // Mismo contrato que la clase real: speak() informa si encoló, y se puede consultar qué voz
