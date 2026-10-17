@@ -121,3 +121,38 @@ teléfono «al revés». Es el frente que está cerrándose en esta misma sesió
 |---|---|---|
 | 8.1 | Añadir el widget CLAW al launcher | Muestra el runtime y el modelo **leídos de la configuración**, no «ONLINE / Qwen 3.5 GGUF Local» |
 | 8.2 | Cambiar el modelo en Ajustes | El widget se redibuja solo (esto es nuevo: antes solo se actualizaba cuando el launcher lo pedía) |
+
+## 9. Conversaciones múltiples (D9, añadido el 16-10)
+
+Nada de esto se ha visto aún en la pantalla: está verificado con 40 asserts en JVM contra un
+runtime HTTP falso, y el build de Gradle compila. En el teléfono es NO VERIFICADO.
+
+| # | Qué hacer | Qué deberías ver |
+|---|---|---|
+| 9.1 | Abrir el cajón | El bloque ya no dice «ÚLTIMOS MENSAJES ENVIADOS» sino **CONVERSACIONES (N)** con una fila por sesión |
+| 9.2 | Conversación vieja con turnos antes del cambio | Aparece como **una** conversación titulada con tu primer mensaje; tus turnos siguen ahí (migración del hilo único) |
+| 9.3 | «Nuevo Chat» | Sesión nueva vacía, y el contador del cajón sube. La fila muestra «sin turnos», no un modelo inventado |
+| 9.4 | Preguntar algo en la sesión B y volver a A | A no contiene el mensaje de B, y el prompt que salió al runtime de A no trae el texto de B |
+| 9.5 | Cambiar el modelo en Ajustes y abrir una sesión vieja | La sesión recupera **su** modelo (el rótulo de la fila dice `modelo: …`); el modelo de fábrica no pisa el guardado |
+| 9.6 | Preguntar algo y matar la app (`am force-stop`) | Al reabrir, la conversación activa y sus turnos vuelven; el modelo de esa sesión también |
+| 9.7 | Papelera de una fila | Desaparece del cajón **y** su historial del disco; si era la activa, se abre otra |
+| 9.8 | Pedir una respuesta larga y, mientras se escribe, pulsar «Nuevo Chat» | No crea la sesión: sale el aviso y la consola explica `[BLOQUEADO] … hay inferencia en curso`. La respuesta no se pierde |
+
+## 10. Proveedor SAGE (añadido el 16-10)
+
+| # | Qué hacer | Qué deberías ver |
+|---|---|---|
+| 10.1 | Ajustes → Puente Ollama → selector | Tercer botón **SAGE**, y la fila de botones se puede desplazar en horizontal si no caben los tres |
+| 10.2 | Elegir SAGE, poner `http://127.0.0.1:8000`, guardar | Aviso «Guardado: SAGE en … (conexión no comprobada)». La app no comprueba la conexión, así que no puede decir otra cosa |
+| 10.3 | Con SAGE levantado en el PC y `adb reverse tcp:8000 tcp:8000`, preguntar algo | Responde el modelo de SAGE. El texto que ves es **una vez** el contenido completo: SAGE no hace stream |
+| 10.4 | Con SAGE apagado, preguntar | Fallo legible «No se pudo alcanzar SAGE en …», nunca una respuesta de relleno |
+| 10.5 | Pedir algo que lance una acción del SO y que falle (p. ej. OCR sin imagen) | La burbuja abre con **«Acción NO ejecutada en el dispositivo»** y el motivo medido, y debajo lo que dijo el modelo |
+
+## 11. Gestor de almacenamiento y diseñador (añadido el 16-10)
+
+| # | Qué hacer | Qué deberías ver |
+|---|---|---|
+| 11.1 | Abrir Gestor de Almacenamiento | Una línea «Midiendo las carpetas de la app…» y luego las cifras reales. El recorrido de carpetas ya no corre en el hilo de la interfaz |
+| 11.2 | «Limpiar Caché» y «Eliminar» un modelo | La pantalla no se congela durante el borrado y el resumen se refresca solo al terminar |
+| 11.3 | Ajustes → Diseñador de Agentes | El espacio libre y la ruta de modelos aparecen un instante después de abrir, no bloqueando el primer dibujo |
+
