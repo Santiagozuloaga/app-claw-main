@@ -100,6 +100,7 @@ class ClawEngine(
             }
             descartadosEnCarga = chatStore?.registrosDescartados() ?: 0
         } else {
+            val indicePrevio = store.listar()
             val sesionesGuardadas = asegurarPrimeraSesion(store)
             val activa = store.idActiva()?.takeIf { id -> sesionesGuardadas.any { it.id == id } }
                 ?: sesionesGuardadas.last().id
@@ -107,7 +108,10 @@ class ClawEngine(
             _sesionActiva.value = activa
             val hilo = store.historial(activa)
             val turnos = hilo.load().filter { it.sender in com.example.clawcode.core.storage.CHAT_SENDERS_CONSERVADOS }
-            descartadosEnCarga = hilo.registrosDescartados()
+            // Si la carga fue una migración, quien contó los ilegibles fue el almacén legacy (se
+            // informa dentro de asegurarPrimeraSesion); volver a preguntar aquí al hilo nuevo daría
+            // 0, porque los descartados ya no están en el blob que se acaba de escribir.
+            if (indicePrevio.isNotEmpty()) descartadosEnCarga = hilo.registrosDescartados()
             if (turnos.isNotEmpty()) _chatMessages.value = turnos
             aplicarModeloDeSesion(sesionesGuardadas.first { it.id == activa }.modelo)
         }
@@ -124,6 +128,7 @@ class ClawEngine(
         store.listar().let { if (it.isNotEmpty()) return it }
         val legado = chatStore?.load().orEmpty()
             .filter { it.sender in com.example.clawcode.core.storage.CHAT_SENDERS_CONSERVADOS }
+        descartadosEnCarga = chatStore?.registrosDescartados() ?: 0
         val primera = com.example.clawcode.core.storage.SesionChat(
             id = nuevoIdDeSesion(),
             titulo = tituloDeSesion(legado.firstOrNull { it.sender == "USER" }?.text)

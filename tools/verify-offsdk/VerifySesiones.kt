@@ -314,6 +314,77 @@ fun main() {
             "devolvió $sinAlmacen"
         )
         check("SS-9e el modo legacy no migra ni borra el historial del hilo único", legado9.load().isNotEmpty(), "${legado9.load().size}")
+
+        println()
+        println("=== SS-10: migrar desde el blob real no entierra el aviso de registros ilegibles ===")
+        android.content.FakePrefsDisk.reset()
+        val sepRegistro = Character.toString(1)   // el mismo separador que usa PrefsChatHistoryStore
+        fun campoLegacy(valor: String) = java.net.URLEncoder.encode(valor, "UTF-8")
+        fun linea(vararg campos: String) = campos.joinToString("|") { campoLegacy(it) }
+        val blobCorrupto = listOf(
+            linea("h1", "USER", "turno bueno uno", "10:00:00", "", "", "false", ""),
+            linea("h2", "JARVIS", "cola truncada", "10:00:01"),
+            linea("h3", "MODEL_INFERENCE", "remitente que el motor no lee", "10:00:02"),
+            "basura|sin|campos",
+            linea("h4", "USER", "turno bueno dos", "10:00:04", "", "", "false", "")
+        ).joinToString(sepRegistro)
+        android.content.FakePrefsDisk.open("claw_chat_history").edit()
+            .putString("mensajes", blobCorrupto).apply()
+
+        val e10 = ClawEngine(
+            configStore = InMemoryOllamaConfigStore(),
+            chatStore = com.example.clawcode.core.storage.PrefsChatHistoryStore(android.app.Application()),
+            sesionesStore = com.example.clawcode.core.storage.PrefsSesionesChatStore(android.app.Application())
+        )
+        check(
+            "SS-10a la migración se lleva los tres turnos legibles",
+            e10.chatMessages.value.map { it.id } == listOf("h1", "h2", "h4"),
+            "ids=${e10.chatMessages.value.map { it.id }}"
+        )
+        check(
+            "SS-10b el motor sigue contando los 2 ilegibles despues de migrar (antes se perdía el aviso)",
+            e10.registrosDescartadosHistorial() == 2,
+            "descartados=${e10.registrosDescartadosHistorial()}"
+        )
+        check(
+            "SS-10c la primera sesión se titula con el primer turno legible",
+            e10.sesiones.value.size == 1 && e10.sesiones.value[0].titulo == "turno bueno uno",
+            "${e10.sesiones.value}"
+        )
+        check(
+            "SS-10d el blob legacy ya no existe: no quedan dos copias de la charla",
+            com.example.clawcode.core.storage.PrefsChatHistoryStore(android.app.Application()).load().isEmpty(),
+            "quedan=${com.example.clawcode.core.storage.PrefsChatHistoryStore(android.app.Application()).load().size}"
+        )
+        println()
+        println("=== SS-11: el mismo aviso, en el modo legacy sin sesiones ===")
+        android.content.FakePrefsDisk.open("claw_chat_history").edit()
+            .putString("mensajes", blobCorrupto).apply()
+        val e11 = ClawEngine(
+            configStore = InMemoryOllamaConfigStore(),
+            chatStore = com.example.clawcode.core.storage.PrefsChatHistoryStore(android.app.Application())
+        )
+        check(
+            "SS-11a sin almacén de sesiones el hilo único se restaura tal cual",
+            e11.chatMessages.value.map { it.id } == listOf("h1", "h2", "h4"),
+            "ids=${e11.chatMessages.value.map { it.id }}"
+        )
+        check(
+            "SS-11b el contador de ilegibles sigue vivo en el modo legacy",
+            e11.registrosDescartadosHistorial() == 2,
+            "descartados=${e11.registrosDescartadosHistorial()}"
+        )
+        check(
+            "SS-11c el modo legacy no toca el índice de sesiones",
+            e11.sesiones.value.isEmpty() && e11.sesionActiva.value == null,
+            "sesiones=${e11.sesiones.value.size} activa=${e11.sesionActiva.value}"
+        )
+        check(
+            "SS-11d el blob legacy sobrevive intacto cuando no hay conversaciones",
+            com.example.clawcode.core.storage.PrefsChatHistoryStore(android.app.Application()).load().isNotEmpty(),
+            "quedan=${com.example.clawcode.core.storage.PrefsChatHistoryStore(android.app.Application()).load().size}"
+        )
+        android.content.FakePrefsDisk.reset()
     } finally {
         runtime.stop()
     }
