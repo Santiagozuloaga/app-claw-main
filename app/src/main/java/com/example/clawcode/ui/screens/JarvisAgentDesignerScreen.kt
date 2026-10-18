@@ -8,8 +8,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -675,11 +673,12 @@ fun JarvisAgentDesignerScreen(viewModel: ClawViewModel) {
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        LazyColumn(
+        // No LazyColumn: dentro de un verticalScroll la altura es infinita y revienta al medir.
+        Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            items(fileAttachments) { file ->
+            fileAttachments.forEach { file ->
                 FileAttachmentCard(file)
             }
         }

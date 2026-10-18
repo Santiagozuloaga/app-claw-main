@@ -96,6 +96,9 @@ SRC=(
   "$V/VerifyDiskSpace.kt"
   "$V/VerifyGrounding.kt"
   "$V/VerifyUiClaims.kt"
+  # Barrido del anidamiento LazyColumn-dentro-de-verticalScroll que reventaba al medir (crash
+  # capturado en el movil el 18-10 en files/claw_crash_log.txt).
+  "$V/VerifyScrollNesting.kt"
   "$V/VerifyMarkdown.kt"
   "$V/VerifySha256.kt"
   "$V/VerifyProviders.kt"

@@ -5,8 +5,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -522,11 +520,12 @@ fun OpenClawOllamaScreen(viewModel: ClawViewModel) {
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        LazyColumn(
+        // No LazyColumn: dentro de un verticalScroll la altura es infinita y revienta al medir.
+        Column(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            items(waMessages) { msg ->
+            waMessages.forEach { msg ->
                 WhatsAppMessageItem(msg)
             }
         }
