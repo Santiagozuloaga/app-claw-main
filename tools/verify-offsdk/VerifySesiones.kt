@@ -337,8 +337,9 @@ fun main() {
             sesionesStore = com.example.clawcode.core.storage.PrefsSesionesChatStore(android.app.Application())
         )
         check(
-            "SS-10a la migración se lleva los tres turnos legibles",
-            e10.chatMessages.value.map { it.id } == listOf("h1", "h2", "h4"),
+            "SS-10a la migración se lleva los tres turnos legibles (y la semilla se regenera delante)",
+            e10.chatMessages.value.filter { it.id != "c-1" }.map { it.id } == listOf("h1", "h2", "h4") &&
+                e10.chatMessages.value.first().id == "c-1",
             "ids=${e10.chatMessages.value.map { it.id }}"
         )
         check(
@@ -365,8 +366,9 @@ fun main() {
             chatStore = com.example.clawcode.core.storage.PrefsChatHistoryStore(android.app.Application())
         )
         check(
-            "SS-11a sin almacén de sesiones el hilo único se restaura tal cual",
-            e11.chatMessages.value.map { it.id } == listOf("h1", "h2", "h4"),
+            "SS-11a sin almacén de sesiones el hilo único se restaura tal cual (con la semilla delante)",
+            e11.chatMessages.value.filter { it.id != "c-1" }.map { it.id } == listOf("h1", "h2", "h4") &&
+                e11.chatMessages.value.first().id == "c-1",
             "ids=${e11.chatMessages.value.map { it.id }}"
         )
         check(

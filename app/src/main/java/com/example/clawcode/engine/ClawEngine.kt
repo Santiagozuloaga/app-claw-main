@@ -93,10 +93,12 @@ class ClawEngine(
     init {
         val store = sesionesStore
         if (store == null) {
-            // Un historial guardado sustituye a la semilla de arranque (no se duplica) y llega vacío
-            // tras un borrado, así que el orden de los turnos se conserva entre reinicios.
+            // Un historial guardado sustituye a los turnos de la semilla de arranque (no se duplica)
+            // y llega vacío tras un borrado, así que el orden se conserva entre reinicios. La semilla
+            // se regenera siempre: si se releyera la almacenada, un build anterior seguiría prometiendo
+            // el runtime que tenía aquél.
             chatStore?.load()?.filter { it.sender == "USER" || it.sender == "JARVIS" }?.let { guardado ->
-                if (guardado.isNotEmpty()) _chatMessages.value = guardado
+                if (guardado.isNotEmpty()) _chatMessages.value = semillaMas(guardado)
             }
             descartadosEnCarga = chatStore?.registrosDescartados() ?: 0
         } else {
@@ -112,7 +114,7 @@ class ClawEngine(
             // informa dentro de asegurarPrimeraSesion); volver a preguntar aquí al hilo nuevo daría
             // 0, porque los descartados ya no están en el blob que se acaba de escribir.
             if (indicePrevio.isNotEmpty()) descartadosEnCarga = hilo.registrosDescartados()
-            if (turnos.isNotEmpty()) _chatMessages.value = turnos
+            if (turnos.isNotEmpty()) _chatMessages.value = semillaMas(turnos)
             aplicarModeloDeSesion(sesionesGuardadas.first { it.id == activa }.modelo)
         }
     }
@@ -195,7 +197,7 @@ class ClawEngine(
         val hilo = store.historial(id)
         val turnos = hilo.load().filter { it.sender in com.example.clawcode.core.storage.CHAT_SENDERS_CONSERVADOS }
         descartadosEnCarga = hilo.registrosDescartados()
-        _chatMessages.value = if (turnos.isNotEmpty()) turnos else initialChatMessages()
+        _chatMessages.value = semillaMas(turnos)
         aplicarModeloDeSesion(sesion.modelo)
         return true
     }
@@ -245,9 +247,17 @@ class ClawEngine(
     private fun persistirHistorial() {
         val id = _sesionActiva.value
         val store = sesionesStore
-        if (store != null && id != null) store.historial(id).save(_chatMessages.value)
-        else chatStore?.save(_chatMessages.value)
+        // La semilla se regenera en cada carga: si se guarda, la burbuja de un build anterior
+        // sobrevive citando el modelo y el host que tenia aquel, y el usuario lee un runtime
+        // que ya no esta configurado.
+        val turnos = _chatMessages.value.filterNot { it.id == "c-1" }
+        if (store != null && id != null) store.historial(id).save(turnos)
+        else chatStore?.save(turnos)
     }
+
+    /** Historial restaurado con la semilla de esta build delante, no con la almacenada. */
+    private fun semillaMas(turnos: List<ChatMessage>): List<ChatMessage> =
+        initialChatMessages() + turnos.filterNot { it.id == "c-1" }
 
     private val _hardwareTelemetry = MutableStateFlow(HardwareTelemetry())
     val hardwareTelemetry: StateFlow<HardwareTelemetry> = _hardwareTelemetry.asStateFlow()
@@ -760,6 +770,9 @@ class ClawEngine(
 
         val history = priorMessages
             .filter { it.sender == "USER" || it.sender == "JARVIS" }
+            // La burbuja de saludo es interfaz: nombra modelo y host, y si viajara en el historial
+            // el modelo recibiría como conversación algo que nunca dijo nadie.
+            .filterNot { it.id == "c-1" }
             .takeLast(HISTORY_MESSAGES_FOR_CONTEXT)
             .map {
                 OllamaChatMessage(
