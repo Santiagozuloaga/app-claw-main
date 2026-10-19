@@ -53,7 +53,7 @@ fun ModelManagerScreen(viewModel: ClawViewModel) {
     val downloadProgresses by modelRepo.downloadManager.downloadProgresses.collectAsState()
 
     var activeTab by remember { mutableStateOf(0) } // 0 = Catálogo Hugging Face, 1 = Configuración, 2 = Prueba de Puente Qwen
-    var testPromptInput by remember { mutableStateOf("Hola JARVIS, ¿cuál es tu estado en mi Vivo V25?") }
+    var testPromptInput by remember { mutableStateOf("Hola JARVIS, ¿cuál es tu estado?") }
 
     Column(
         modifier = Modifier
@@ -82,29 +82,9 @@ fun ModelManagerScreen(viewModel: ClawViewModel) {
                 )
             }
 
-            Surface(
-                color = NeonEmerald.copy(alpha = 0.15f),
-                shape = RoundedCornerShape(20.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, NeonEmerald)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .background(NeonEmerald, CircleShape)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "AUTÓNOMO",
-                        color = NeonEmerald,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
+            // Quitada la pastilla verde "AUTÓNOMO" con su punto encendido: era un literal sin
+            // estado detras, y contradecía la frase que acaba de decir esta misma cabecera ("esta
+            // build no los ejecuta en el dispositivo"). Ninguna medicion produce autonomia.
         }
 
         Spacer(modifier = Modifier.height(14.dp))
@@ -210,7 +190,12 @@ fun ModelManagerScreen(viewModel: ClawViewModel) {
                                     wakeWord = "Jarvis",
                                     enableVoiceTTS = true
                                 )
-                                Toast.makeText(context, "Modelo ${model.name} activado como motor local", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    "Anotado como preferencia de esta sesión. Quien responde sigue siendo " +
+                                            "el modelo del puente Ollama (${ollamaConfig.modelName}), y no se ejecuta en el teléfono.",
+                                    Toast.LENGTH_LONG
+                                ).show()
                             },
                             onDelete = {
                                 modelRepo.deleteModel(model.id)
@@ -502,8 +487,11 @@ fun InferenceSettingsContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
-                Text("Modo Ahorro de Batería (NPU Dynamic Throttle)", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Text("Reduce el consumo térmico en sesiones de inferencia largas", color = TextMuted, fontSize = 11.sp)
+                Text("Modo Ahorro de Batería", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                // No hay acelerador que regular: `npuGpuAccelerator` vale "Ninguno" y ningun
+                // consumidor lee el flag, asi que el interruptor se guarda pero no cambia la
+                // ejecucion. Decirlo es mejor que prometer "consumo termico en sesiones largas".
+                Text("Sin efecto en esta build: no hay acelerador que limitar y nadie lee el valor", color = TextMuted, fontSize = 11.sp)
             }
             Switch(
                 checked = powerSave,

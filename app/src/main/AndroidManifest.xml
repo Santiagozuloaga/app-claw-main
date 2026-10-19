@@ -2,56 +2,65 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Network & Connectivity -->
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- ============================================================================
+         INVENTARIO DE PERMISOS (decisión D6 de docs/CONTRADICCIONES_Y_DECISIONES.md,
+         tarea #48). Regla: aquí sólo se declara un permiso si tiene un CONSUMIDOR REAL,
+         y el comentario de su línea dice el `archivo:linea` exacto. Se verificaron con
+         dos búsquedas independientes: el nombre del permiso y la API que lo exige
+         (queryIntentActivities, Camera2.setTorchMode, SpeechRecognizer, startForeground,
+         PowerManager.isIgnoringBatteryOptimizations, contentResolver.openInputStream...).
+         El arnés tools/verify-offsdk/VerifyPermisos.kt (PM-1..PM-8) lee el DOM del
+         manifiesto, no su texto: nombrar abajo un permiso retirado NO lo declara.
 
-    <!-- Hardware, Audio, Camera & Sensors -->
+         RETIRADOS PORQUE NO TENÍAN NINGÚN CONSUMIDOR (estaban sólo en este manifiesto,
+         o sólo en la pantalla que los pide, que es un request no un uso):
+         ACCESS_NETWORK_STATE, ACCESS_WIFI_STATE, CHANGE_WIFI_STATE, VIBRATE,
+         ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION, READ_EXTERNAL_STORAGE,
+         WRITE_EXTERNAL_STORAGE, MANAGE_EXTERNAL_STORAGE, READ_MEDIA_IMAGES,
+         READ_MEDIA_VIDEO, READ_MEDIA_AUDIO, RECEIVE_BOOT_COMPLETED, SCHEDULE_EXACT_ALARM,
+         WAKE_LOCK, QUERY_ALL_PACKAGES, SYSTEM_ALERT_WINDOW, WRITE_SETTINGS,
+         READ_CONTACTS, READ_CALENDAR, WRITE_CALENDAR.
+         ========================================================================== -->
+
+    <!-- Red. Sin API de permiso en código: lo exige el stack HTTP del motor y de las descargas. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- consumidor: engine/OllamaClient.kt:197 (httpClient.newCall); core/download/ModelDownloadManager.kt:60 (HttpURLConnection) -->
+
+    <!-- Micrófono. La escucha continua abre SpeechRecognizer del sistema, así que el permiso se usa de verdad. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- consumidor: engine/voice/EscuchaContinuaVoz.kt:56 (SpeechRecognizer.createSpeechRecognizer); además lo pide ui/screens/JarvisChatScreen.kt:238 y ui/screens/ClawLiveScreen.kt:162 -->
+
+    <!-- Cámara. No la usa la captura (esa va por intent a la app de cámara), la usa el control del LED con Camera2. -->
     <uses-permission android:name="android.permission.CAMERA" />
-    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- consumidor: engine/MobileActionEngine.kt:605 y :613 (CameraManager.getCameraCharacteristics + setTorchMode); comprobación en engine/CameraModule.kt:16 -->
+
+    <!-- Tipo del servicio en primer plano: exige FOREGROUND_SERVICE y, desde API 34, el tipo microphone. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- consumidor: service/ClawLiveBackgroundService.kt:122 (startForeground), servicio declarado abajo con foregroundServiceType="microphone" -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- consumidor: el propio manifiesto (foregroundServiceType="microphone") + service/ClawLiveBackgroundService.kt:122; el micro lo abre engine/voice/EscuchaContinuaVoz.kt:56 -->
+
+    <!-- Notificaciones: sin este permiso en API 33+ la notificación del servicio no se muestra. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- consumidor: service/ClawLiveBackgroundService.kt:134 (createNotificationChannel) y :110 (NotificationCompat.Builder); lo pide ui/screens/PermissionsScreen.kt:53 -->
+
+    <!-- Exención de optimización de batería: el intent de Ajustes exige el permiso declarado y el estado se mide. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- consumidor: ui/screens/PermissionsScreen.kt:322 (Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS) y :86 (PowerManager.isIgnoringBatteryOptimizations) -->
+
+    <!-- Hardware: sigue siendo "opcional" porque la app arranca sin cámara ni micro; son el eco de CAMERA y RECORD_AUDIO, que sí tienen consumidor. -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
-    <!-- Location -->
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-
-    <!-- File Access & Storage -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-
-    <!-- Async Background Agent Execution -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
-
-    <!-- System Automation & UI Overlays -->
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
-
-    <!-- Personal Productivity: Contacts, Calendar & Phone -->
-    <uses-permission android:name="android.permission.READ_CONTACTS" />
-    <uses-permission android:name="android.permission.READ_CALENDAR" />
-    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
-
+    <!-- Visibilidad de apps para listar los lanzables. Es el sustituto legítimo de QUERY_ALL_PACKAGES:
+         sin este bloque engine/MobileActionEngine.kt:162 devolvería lista vacía en API 30+. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
     </queries>
+    <!-- consumidor: engine/MobileActionEngine.kt:155-162 (getInstalledApps -> pm.queryIntentActivities MAIN/LAUNCHER) -->
 
     <application
         android:name=".ClawApplication"

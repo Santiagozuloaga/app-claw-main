@@ -5,9 +5,12 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 
 /**
- * Event Bus Centralizado para CLAW OS.
- * Desacopla los módulos (Core, Built-in, Plugins) permitiendo que reaccionen 
- * a eventos del sistema sin conocerse directamente.
+ * Event Bus centralizado. Publica el motor ([com.example.clawcode.engine.ClawEngine]); hoy tiene un
+ * unico suscriptor, [WidgetEventBridge], que refresca el widget del launcher.
+ *
+ * Los demas eventos declarados se emiten pero no los escucha nadie: son puntos de extension, no
+ * funcionalidad. Antes de decir que una pantalla "reacciona al bus" hay que comprobar que alguien
+ * la colecta (ver `tools/verify-offsdk/VerifyEventBus.kt`).
  */
 object EventBus {
     private val _events = MutableSharedFlow<AppEvent>(extraBufferCapacity = 10)

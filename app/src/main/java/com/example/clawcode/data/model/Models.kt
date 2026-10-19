@@ -36,17 +36,24 @@ data class McpTool(
     val description: String,
     val category: String,
     val isEnabled: Boolean = true,
+    // Cero = "sin medición". Estos dos campos eran de las pocas cifras de fábrica que quedaban:
+    // `latencyMs = 12` se pintaba como latencia observada del conector cuando todavía no se le
+    // había llamado ninguna vez. Nadie escribe aquí tras una llamada real, así que cualquier
+    // valor de fábrica distinto de 0 es una afirmación falsa por construcción.
     val callCount: Int = 0,
-    val latencyMs: Int = 12
+    val latencyMs: Int = 0
 )
 
+// Cero significa "sin actividad medida". Antes estos valores de fabrica (4 agentes, 28 tareas,
+// 14250 tokens, ratio 0,68 y un "OPERATIONAL" que nadie recalculaba) eran la unica cifra que
+// alguna vez podia salir de aqui sin haber sido producida por el motor.
 data class AgentStats(
-    val activeAgents: Int = 4,
-    val totalTasks: Int = 28,
-    val completedTasks: Int = 24,
-    val totalMemoryTokens: Int = 14250,
-    val compactionRatio: Float = 0.68f,
-    val systemStatus: String = "OPERATIONAL"
+    val activeAgents: Int = 0,
+    val totalTasks: Int = 0,
+    val completedTasks: Int = 0,
+    val totalMemoryTokens: Int = 0,
+    val compactionRatio: Float = 0f,
+    val systemStatus: String = "SIN MEDIR"
 )
 
 data class ConsoleLog(
@@ -129,7 +136,6 @@ data class JarvisModfile(
     val currentTaskMode: ModelTaskMode = ModelTaskMode.IDLE_STANDBY,
     val useAutoDynamicTheme: Boolean = true,
     val customThemeColorPreset: CustomThemeColorPreset = CustomThemeColorPreset.CYAN,
-    val isDarkMode: Boolean = true,
     val selectedAvatarId: Int = 1
 )
 
@@ -199,7 +205,9 @@ data class HardwareTelemetry(
     // dos sondeos. 0 = todavía sin lectura previa.
     val cpuTotalJiffies: Long = 0L,
     val cpuIdleJiffies: Long = 0L,
-    val totalContextTokens: Int = 16384
+    // 0 = sin medir. El valor de la tarjeta "Tokens" lo publica el runtime en /api/ps; antes venía
+    // fijado en 16384, que no correspondía a ningún modelo cargado.
+    val totalContextTokens: Int = 0
 )
 
 data class SearchGroundingSource(
@@ -224,6 +232,40 @@ data class OllamaConfig(
     // La app no tiene runtime en proceso: el valor de fábrica no puede decir "local".
     // El usuario sigue pudiendo marcarlo en Ajustes ("Procesamiento Local").
     val useOnDeviceLiteRTFallback: Boolean = false,
-    val isConnected: Boolean = true
-)
+    // Qué backend sirve cada turno. "ollama" es el valor de fábrica, pero que exista el otro
+    // valor y el motor lo respete es lo que cumple la regla escrita del proyecto: "ninguna
+    // decisión debe depender exclusivamente de Ollama".
+    val proveedor: String = PROVEEDOR_OLLAMA,
+    // Necesaria para cualquier endpoint compatible que pida Bearer. Se guarda en
+    // SharedPreferences de la app (privadas del usuario, accesibles solo con root o en debug):
+    // aquí no hay Keystore ni EncryptedSharedPreferences en las dependencias, así que decir
+    // "guardada, sin cifrar" es lo honesto en vez de fingir un cifrado que no existe.
+    val apiKey: String = "",
+    // false = todavía sin sondear. Este valor de fábrica era el último sitio que afirmaba
+    // "Conectado" sin haber hecho una petición: `ClawEngine` arranca con `OllamaConfig()` cuando no
+    // hay configuración persistida, y la pantalla Terminal leía el badge CONECTADO antes del primer
+    // turno. `PrefsOllamaConfigStore.load()` ya restauraba false por el mismo motivo; ahora la
+    // fábrica coincide con lo que la pantalla afirma (isConnected sólo lo pone a true una inferencia
+    // real, ver ClawEngine.sondaRuntime).
+    val isConnected: Boolean = false
+) {
+    companion object {
+        const val PROVEEDOR_OLLAMA = "ollama"
+        const val PROVEEDOR_OPENAI = "openai-compatible"
+        const val PROVEEDOR_SAGE = "sage"
+
+        /** Los únicos valores que la UI puede ofrecer: nada de aceptar cadenas sueltas. */
+        val PROVEEDORES = listOf(PROVEEDOR_OLLAMA, PROVEEDOR_OPENAI, PROVEEDOR_SAGE)
+
+        fun esProveedorValido(valor: String): Boolean = valor in PROVEEDORES
+
+        /** Un valor desconocido se muestra tal cual: disfrazarlo de uno conocido sería mentir. */
+        fun etiquetaProveedor(valor: String): String = when (valor) {
+            PROVEEDOR_OLLAMA -> "Ollama"
+            PROVEEDOR_OPENAI -> "OpenAI-compatible"
+            PROVEEDOR_SAGE -> "SAGE"
+            else -> valor
+        }
+    }
+}
 

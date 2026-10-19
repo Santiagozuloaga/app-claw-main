@@ -33,6 +33,12 @@ open class Context {
     open fun getExternalFilesDir(@Suppress("UNUSED_PARAMETER") type: String?): java.io.File =
         FakeFileDirs.forContext(this)
 
+    // Las tres cachés que DiskSpaceManager vacía: carpetas reales bajo la raíz del Context, para que
+    // deleteRecursively() borre ficheros de verdad y el arnés pueda medir los bytes liberados.
+    val cacheDir: java.io.File get() = FakeFileDirs.subDir(this, "cache")
+    open val externalCacheDir: java.io.File? get() = FakeFileDirs.subDir(this, "external-cache")
+    open val codeCacheDir: java.io.File get() = FakeFileDirs.subDir(this, "code-cache")
+
     companion object {
         const val MODE_PRIVATE = 0
         const val ACTIVITY_SERVICE = "activity"
@@ -49,6 +55,10 @@ object FakeFileDirs {
         dirs.getOrPut(System.identityHashCode(context)) {
             java.io.File(System.getProperty("java.io.tmpdir"), "claw-harness-${System.nanoTime()}").apply { mkdirs() }
         }
+
+    @Synchronized
+    fun subDir(context: Context, nombre: String): java.io.File =
+        java.io.File(forContext(context), nombre).apply { mkdirs() }
 
     @Synchronized
     fun clearAll() {
@@ -126,6 +136,7 @@ interface SharedPreferences {
     interface Editor {
         fun putString(key: String, value: String?): SharedPreferences.Editor
         fun putBoolean(key: String, value: Boolean): SharedPreferences.Editor
+        fun remove(key: String): SharedPreferences.Editor
         fun apply()
     }
 }
@@ -169,8 +180,11 @@ private class FakeSharedPreferences(
         override fun putBoolean(key: String, value: Boolean): SharedPreferences.Editor =
             apply { pending[key] = value }
 
+        override fun remove(key: String): SharedPreferences.Editor =
+            apply { pending[key] = null }
+
         override fun apply() {
-            backing.putAll(pending)
+            pending.forEach { (k, v) -> if (v == null) backing.remove(k) else backing[k] = v }
         }
     }
 }

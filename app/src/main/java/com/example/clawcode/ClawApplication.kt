@@ -3,6 +3,11 @@ package com.example.clawcode
 import android.app.Application
 import android.content.Context
 import android.util.Log
+import com.example.clawcode.core.WidgetEventBridge
+import com.example.clawcode.widget.ClawAppWidgetProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -10,9 +15,16 @@ import java.util.Locale
 
 class ClawApplication : Application() {
 
+    // Alcance propio del proceso: el puente del bus debe vivir mientras la app, no mientras una
+    // pantalla. SupervisorJob para que un fallo refrescando el widget no cancele el resto.
+    private val alcanceProceso = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     override fun onCreate() {
         super.onCreate()
         setupGlobalExceptionHandler()
+        WidgetEventBridge.suscribir(alcanceProceso) {
+            ClawAppWidgetProvider.refrescarTodos(this)
+        }
     }
 
     private fun setupGlobalExceptionHandler() {

@@ -99,8 +99,11 @@ fun main() {
     check("y adopta el runtime local alcanzable",
         eF.ollamaConfig.value.hostUrl == "http://127.0.0.1:11434", eF.ollamaConfig.value.hostUrl)
     val engineSrc = java.io.File(
-        "C:/Users/Admin/Documents/Qoder/2026-10-11/4f98c400/app-claw-main/app/src/main/java/com/example/clawcode/engine/ClawEngine.kt"
-    ).readText()
+        "../../app/src/main/java/com/example/clawcode/engine/ClawEngine.kt"
+    ).takeIf { it.isFile }?.readText()
+        ?: java.io.File(
+            "C:/Users/Admin/Documents/Qoder/2026-10-11/4f98c400/app-claw-main/app/src/main/java/com/example/clawcode/engine/ClawEngine.kt"
+        ).readText()
     check("la rama del emulador sigue existiendo para el dispositivo físico",
         engineSrc.contains("sólo es alcanzable desde el emulador") &&
                 engineSrc.contains("fun runtimeConnectionHint"), "rama presente")
@@ -121,9 +124,11 @@ fun main() {
         rT.contains("network_security_config.xml") && rT.contains("OLLAMA_HOST"), sample(rT))
     check("y añade el túnel por USB, que no exige recompilar ni abrir la LAN",
         rT.contains("adb reverse tcp:11434 tcp:11434"), sample(rT))
-    val fuenteHint = java.io.File(
-        "../app-claw-main/app/src/main/java/com/example/clawcode/engine/ClawEngine.kt"
-    ).readLines().joinToString("\n") { it.substringBefore("//") }
+    val fuenteHint = (
+        java.io.File("../../app/src/main/java/com/example/clawcode/engine/ClawEngine.kt")
+            .takeIf { it.isFile }
+            ?: java.io.File("../app-claw-main/app/src/main/java/com/example/clawcode/engine/ClawEngine.kt")
+        ).readLines().joinToString("\n") { it.substringBefore("//") }
     check("la rama del host de fábrica también da las tres opciones, incluida adb reverse",
         Regex("10\\.0\\.2\\.2[^\\n]{0,200}").containsMatchIn(fuenteHint) &&
                 fuenteHint.contains("tres opciones") && fuenteHint.contains("adb reverse tcp:11434"),

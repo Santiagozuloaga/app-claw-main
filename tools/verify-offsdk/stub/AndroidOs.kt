@@ -14,4 +14,10 @@ object BatteryManager {
 class StatFs(private val path: String) {
     val blockSizeLong: Long get() = 4096L
     val availableBlocksLong: Long get() = java.io.File(path).usableSpace / blockSizeLong
+    val blockCountLong: Long get() = java.io.File(path).totalSpace / blockSizeLong
+}
+
+/** android.os.Environment: sólo lo que usa DiskSpaceManager (la ruta del sondeo de StatFs). */
+object Environment {
+    fun getDataDirectory(): java.io.File = java.io.File(System.getProperty("user.dir"))
 }

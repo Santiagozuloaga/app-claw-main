@@ -139,6 +139,81 @@ fun main() = runBlocking {
         recortado.first().text == "mensaje 61" && recortado.last().text == "mensaje 120",
         "primero=${recortado.first().text} ultimo=${recortado.last().text}")
 
+    println()
+    println("=== HC-5: un historial corrupto no puede descartarse en silencio ===")
+    // `load()` usaba mapNotNull y exigía los 8 campos: cualquier otro caso (cola truncada porque el
+    // proceso murió en mitad del apply(), un blob de otra versión, un remitente que el motor filtra)
+    // se convertía en una lista más corta sin ningún aviso, indistinguible de «aquí no había nada».
+    FakePrefsDisk.reset()
+    fun campo(valor: String) = java.net.URLEncoder.encode(valor, "UTF-8")
+    fun linea(vararg campos: String) = campos.joinToString("|") { campo(it) }
+    val blobCorrupto = listOf(
+        linea("h1", "USER", "turno bueno uno", "10:00:00", "", "", "false", ""),
+        // Cola truncada: sólo los 4 campos obligatorios. Antes se tiraba entero.
+        linea("h2", "JARVIS", "turno con cola cortada", "10:00:01"),
+        linea("h3", "MODEL_INFERENCE", "remitente que el motor no lee", "10:00:02", "", "", "false", ""),
+        "basura|sin|campos",
+        linea("h4", "USER", "turno bueno dos", "10:00:04", "", "", "false", "")
+    ).joinToString("\u0001")
+    FakePrefsDisk.open("claw_chat_history").edit().putString("mensajes", blobCorrupto).apply()
+
+    val storeCorrupto = PrefsChatHistoryStore(Application())
+    check("antes de la primera lectura el contador no afirma nada",
+        storeCorrupto.registrosDescartados() == 0, "descartados=${storeCorrupto.registrosDescartados()}")
+    val leidoCorrupto = storeCorrupto.load()
+    check("se recuperan los turnos decodificables, incluida la cola truncada",
+        leidoCorrupto.map { it.id } == listOf("h1", "h2", "h4"), "ids=${leidoCorrupto.map { it.id }}")
+    check("el turno con la cola cortada vuelve con texto y remitente intactos",
+        leidoCorrupto.firstOrNull { it.id == "h2" }?.text == "turno con cola cortada",
+        "texto='${leidoCorrupto.firstOrNull { it.id == "h2" }?.text}'")
+    check("lo descartado se COUNTA: 2 registros (basura + remitente filtrado)",
+        storeCorrupto.registrosDescartados() == 2, "descartados=${storeCorrupto.registrosDescartados()}")
+
+    FakePrefsDisk.reset()
+    val storeLimpio = PrefsChatHistoryStore(Application())
+    storeLimpio.save(listOf(
+        ChatMessage(id = "l1", sender = "USER", text = "unico turno", timestamp = "11:00:00")
+    ))
+    val releidoLimpio = storeLimpio.load()
+    check("con un blob escrito por el propio store no se descarta nada",
+        releidoLimpio.size == 1 && storeLimpio.registrosDescartados() == 0,
+        "leidos=${releidoLimpio.size} descartados=${storeLimpio.registrosDescartados()}")
+
+    println()
+    println("=== HC-6: el límite de 60 cuenta sólo turnos que se vuelven a leer ===")
+    FakePrefsDisk.reset()
+    val mezclado = (1..100).map { i ->
+        if (i % 2 == 1) ChatMessage(id = "u$i", sender = "USER", text = "turno $i", timestamp = "12:00:00")
+        else ChatMessage(id = "s$i", sender = "MODEL_INFERENCE", text = "ruido $i", timestamp = "12:00:00")
+    }
+    val storeCap = PrefsChatHistoryStore(Application())
+    storeCap.save(mezclado)
+    val leidoCap = PrefsChatHistoryStore(Application()).load()
+    check("los 50 turnos recuperables sobreviven (antes el recorte se lo comía el ruido)",
+        leidoCap.size == 50 && leidoCap.all { it.sender == "USER" },
+        "tamano=${leidoCap.size} remitentes=${leidoCap.map { it.sender }.distinct()}")
+    check("el límite se aplica a lo recuperable: el primer id conservado es u1",
+        leidoCap.first().id == "u1" && leidoCap.last().id == "u99",
+        "primero=${leidoCap.first().id} ultimo=${leidoCap.last().id}")
+
+    println()
+    println("=== HC-7: el aviso de descartes llega a la consola del usuario ===")
+    FakePrefsDisk.reset()
+    FakePrefsDisk.open("claw_chat_history").edit().putString("mensajes", blobCorrupto).apply()
+    val vmHistorial = com.example.clawcode.viewmodel.ClawViewModel(Application())
+    check("el constructor del motor cargó el historial y quedó constancia del daño",
+        vmHistorial.engine.chatMessages.value.map { it.id } == listOf("h1", "h2", "h4"),
+        "ids=${vmHistorial.engine.chatMessages.value.map { it.id }}")
+    // Se lee el StateFlow del motor, no el espejo `stateIn(WhileSubscribed)` del ViewModel: sin un
+    // colector suscrito el espejo conserva su valor inicial y el assert sería falso por accidente.
+    val logsConsola = vmHistorial.engine.consoleLogs.value
+    val lineaConsola = logsConsola.firstOrNull { it.sender == "HISTORY_LOAD" }
+    check("la consola dice cuántos registros se perdieron, no que el chat está vacío",
+        lineaConsola?.message?.contains("2 registro") == true, "log=${lineaConsola?.message?.take(140)}")
+    check("el aviso no se inventa: sólo sale si hubo descartes reales",
+        logsConsola.count { it.sender == "HISTORY_LOAD" } == 1,
+        "lineas=${logsConsola.count { it.sender == "HISTORY_LOAD" }}")
+
     FakePrefsDisk.reset()
     fake.stop()
     println()

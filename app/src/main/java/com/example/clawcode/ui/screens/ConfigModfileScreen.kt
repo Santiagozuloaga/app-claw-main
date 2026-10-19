@@ -3,6 +3,7 @@ package com.example.clawcode.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,6 +16,7 @@ import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -24,6 +26,7 @@ import com.example.clawcode.data.model.CustomThemeColorPreset
 import com.example.clawcode.data.model.ModelTaskMode
 import com.example.clawcode.ui.theme.*
 import com.example.clawcode.viewmodel.ClawViewModel
+import kotlinx.coroutines.delay
 
 data class SettingPage(
     val id: String,
@@ -121,9 +124,11 @@ fun ConfigModfileScreen(viewModel: ClawViewModel) {
         ),
         SettingPage(
             id = "mem_security",
-            title = "Seguridad y Telemetría",
+            title = "Preferencias del Runtime y Seguridad",
             category = "Memory Management",
-            tags = listOf("seguridad", "biométrico", "telemetría", "limpieza", "hz"),
+            // Tags de controles que ya no existen (biométrico, limpieza, Hz) retirados: buscaban
+            // funciones que la app no implementa.
+            tags = listOf("seguridad", "runtime", "local", "preferencia"),
             content = { SecurityTelemetrySettings(it) }
         )
     )
@@ -322,14 +327,17 @@ fun AgentPersonalitySettings(viewModel: ClawViewModel) {
     ) {
         ConfigSection("AJUSTES DE MODELO") {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                // Las tres llamadas pasan los once argumentos explicitamente. Con siete bastaba
+                // para compilar, pero los tres que faltaban (voiceStyle, pitch, rate) tienen valor
+                // por defecto: tocar una etiqueta de perfil reseteaba en silencio la voz elegida.
                 ModelOption("Lite", selectedModel == "Lite") { 
-                    viewModel.updateJarvisModfile(jarvisModfile.agentName, "CLAW Lite (etiqueta del modfile)", jarvisModfile.systemPrompt, jarvisModfile.temperature, jarvisModfile.topP, jarvisModfile.wakeWord, jarvisModfile.enableVoiceTTS)
+                    viewModel.updateJarvisModfile(jarvisModfile.agentName, "CLAW Lite (etiqueta del modfile)", jarvisModfile.systemPrompt, jarvisModfile.temperature, jarvisModfile.topP, jarvisModfile.wakeWord, jarvisModfile.enableVoiceTTS, jarvisModfile.voiceStyle, jarvisModfile.pitchMultiplier, jarvisModfile.speechRateMultiplier)
                 }
                 ModelOption("Standard", selectedModel == "Standard") { 
-                    viewModel.updateJarvisModfile(jarvisModfile.agentName, "CLAW Standard (etiqueta del modfile)", jarvisModfile.systemPrompt, jarvisModfile.temperature, jarvisModfile.topP, jarvisModfile.wakeWord, jarvisModfile.enableVoiceTTS)
+                    viewModel.updateJarvisModfile(jarvisModfile.agentName, "CLAW Standard (etiqueta del modfile)", jarvisModfile.systemPrompt, jarvisModfile.temperature, jarvisModfile.topP, jarvisModfile.wakeWord, jarvisModfile.enableVoiceTTS, jarvisModfile.voiceStyle, jarvisModfile.pitchMultiplier, jarvisModfile.speechRateMultiplier)
                 }
                 ModelOption("Pro", selectedModel == "Pro") { 
-                    viewModel.updateJarvisModfile(jarvisModfile.agentName, "CLAW Pro (etiqueta del modfile)", jarvisModfile.systemPrompt, jarvisModfile.temperature, jarvisModfile.topP, jarvisModfile.wakeWord, jarvisModfile.enableVoiceTTS)
+                    viewModel.updateJarvisModfile(jarvisModfile.agentName, "CLAW Pro (etiqueta del modfile)", jarvisModfile.systemPrompt, jarvisModfile.temperature, jarvisModfile.topP, jarvisModfile.wakeWord, jarvisModfile.enableVoiceTTS, jarvisModfile.voiceStyle, jarvisModfile.pitchMultiplier, jarvisModfile.speechRateMultiplier)
                 }
             }
             // Estos tres botones sólo rotulan el modfile; el modelo que contesta es el del runtime configurado.
@@ -342,6 +350,7 @@ fun AgentPersonalitySettings(viewModel: ClawViewModel) {
         }
         
         ConfigSection("PERSONALIDAD Y SINTETIZADOR DE VOZ") {
+            var resultadoPruebaVoz by remember { mutableStateOf<Boolean?>(null) }
             ConfigSwitchRow("Modo Casual", isCasual) { 
                 val newTemp = if (it) 1.2f else 0.7f
                 viewModel.updateJarvisModfile(
@@ -371,6 +380,8 @@ fun AgentPersonalitySettings(viewModel: ClawViewModel) {
             }
             
             Spacer(modifier = Modifier.height(12.dp))
+            SelectorDeVozDelDispositivo(viewModel)
+            Spacer(modifier = Modifier.height(12.dp))
             Text("Tono de Voz (${"%.2f".format(jarvisModfile.pitchMultiplier)}x)", color = TextSecondary, fontSize = 13.sp)
             Slider(
                 value = jarvisModfile.pitchMultiplier,
@@ -394,13 +405,27 @@ fun AgentPersonalitySettings(viewModel: ClawViewModel) {
             Spacer(modifier = Modifier.height(12.dp))
             Button(
                 onClick = {
-                    viewModel.speakVoice("Hola, he actualizado mi voz a ${jarvisModfile.voiceStyle}", jarvisModfile.voiceStyle, jarvisModfile.pitchMultiplier, jarvisModfile.speechRateMultiplier)
+                    resultadoPruebaVoz = viewModel.speakVoice(
+                        "Prueba de voz: soy CLAW y ésta es la voz que vas a oír en el chat.",
+                        jarvisModfile.voiceStyle,
+                        jarvisModfile.pitchMultiplier,
+                        jarvisModfile.speechRateMultiplier
+                    )
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = NeonEmerald),
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Text("🔊 Probar Sintetizador", color = DarkBackground, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+            resultadoPruebaVoz?.let { encolada ->
+                Text(
+                    if (encolada) "Encolada en ${viewModel.mobileActionEngine.estadoVoz()}."
+                    else "El sintetizador no aceptó el turno: ${viewModel.mobileActionEngine.estadoVoz()}.",
+                    color = if (encolada) NeonEmerald else RedError,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
             }
         }
     }
@@ -409,9 +434,6 @@ fun AgentPersonalitySettings(viewModel: ClawViewModel) {
 @Composable
 fun SecurityTelemetrySettings(viewModel: ClawViewModel) {
     val ollamaConfig by viewModel.ollamaConfig.collectAsState()
-    var biometricLock by remember { mutableStateOf(false) }
-    var memoryCleanup by remember { mutableStateOf(true) }
-    var telemetryHz by remember { mutableStateOf(5f) }
 
     Column(
         modifier = Modifier
@@ -425,17 +447,16 @@ fun SecurityTelemetrySettings(viewModel: ClawViewModel) {
             ConfigSwitchRow("Preferencia: procesar en el dispositivo (aún sin runtime local)", ollamaConfig.useOnDeviceLiteRTFallback) { 
                 viewModel.updateOllamaConfig(ollamaConfig.hostUrl, ollamaConfig.modelName, ollamaConfig.openClawWebhookUrl, it)
             }
-            ConfigSwitchRow("Bloqueo Biométrico", biometricLock) { biometricLock = it }
-            ConfigSwitchRow("Limpieza de Memoria", memoryCleanup) { memoryCleanup = it }
-        }
-        
-        ConfigSection("TELEMETRÍA") {
-            Text("Frecuencia de actualización (${telemetryHz.toInt()} Hz)", color = TextPrimary, fontSize = 14.sp)
-            Slider(
-                value = telemetryHz,
-                onValueChange = { telemetryHz = it },
-                valueRange = 1f..60f,
-                colors = SliderDefaults.colors(thumbColor = NeonTeal, activeTrackColor = NeonTeal)
+            // Se retiran "Bloqueo Biométrico", "Limpieza de Memoria" y el slider de "Frecuencia de
+            // actualización (N Hz)": guardaban un estado local que jamás se leía y se perdía al salir
+            // de la pantalla, mientras anunciaban capacidades que la app no tiene.
+            Text(
+                text = "Sin más controles implementados: no hay bloqueo biométrico, ni limpieza automática " +
+                        "de memoria, ni frecuencia de telemetría ajustable. El sondeo de hardware corre fijo " +
+                        "cada 5 s en ClawViewModel y no depende de ninguna preferencia.",
+                color = TextMuted,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
             )
         }
     }
@@ -501,7 +522,9 @@ fun DynamicThemeConfigSection(viewModel: ClawViewModel) {
     val hardwareTelemetry by viewModel.hardwareTelemetry.collectAsState()
     val palette = LocalDynamicThemePalette.current
 
-    ConfigSection("MOTOR DINÁMICO DE TEMAS (3-FASE)") {
+    // "3-FASE" vendía tres fases medidas: getDynamicThemePalette conserva los colores de identidad
+    // cuando el modo automático está ON y lo único que los altera es batteryTemperatureC.
+    ConfigSection("MOTOR DINÁMICO DE TEMAS (ETIQUETAS + TEMPERATURA DE BATERÍA)") {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -518,7 +541,9 @@ fun DynamicThemeConfigSection(viewModel: ClawViewModel) {
         Spacer(modifier = Modifier.height(12.dp))
         
         if (jarvisModfile.useAutoDynamicTheme) {
-            Text("Modo Automático: La app adapta los colores según las tareas, personalidad y procesador.", color = TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
+            // "según las tareas, personalidad y procesador" no era verificable: ningún acelerador se
+            // consulta, y con el modo automático getDynamicThemePalette fija los colores de identidad.
+            Text("Modo Automático: la paleta de identidad es fija; sólo la temperatura de batería medida altera los colores. Personalidad y Tarea se guardan en el modfile (JarvisModfile.personality / currentTaskMode) y se muestran como etiqueta.", color = TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
             Spacer(modifier = Modifier.height(8.dp))
             
             Text("1. Personalidad", color = palette.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -551,12 +576,27 @@ fun DynamicThemeConfigSection(viewModel: ClawViewModel) {
             }
             
             Spacer(modifier = Modifier.height(8.dp))
-            Text("3. Estado Térmico (${"%.1f".format(hardwareTelemetry.batteryTemperatureC)}°C)", color = if (hardwareTelemetry.batteryTemperatureC >= 42f) RedError else palette.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Button(onClick = { viewModel.setSimulatedTemperature(32.0f) }, colors = ButtonDefaults.buttonColors(containerColor = DarkBackground), border = BorderStroke(1.dp, NeonEmerald), shape = RoundedCornerShape(8.dp)) { Text("Óptimo (32°C)", fontSize = 10.sp, color = NeonEmerald) }
-                Button(onClick = { viewModel.setSimulatedTemperature(38.0f) }, colors = ButtonDefaults.buttonColors(containerColor = DarkBackground), border = BorderStroke(1.dp, NeonAmber), shape = RoundedCornerShape(8.dp)) { Text("Tibio (38°C)", fontSize = 10.sp, color = NeonAmber) }
-                Button(onClick = { viewModel.setSimulatedTemperature(44.0f) }, colors = ButtonDefaults.buttonColors(containerColor = DarkBackground), border = BorderStroke(1.dp, RedError), shape = RoundedCornerShape(8.dp)) { Text("Alerta (44°C)", fontSize = 10.sp, color = RedError) }
+            // -1f es el centinela de "sin medir" en HardwareTelemetry.batteryTemperatureC; el valor real
+            // llega de BatteryManager.EXTRA_TEMPERATURE vía SystemMonitor. Se retiran los botones
+            // "Óptimo (32°C) / Tibio (38°C) / Alerta (44°C)": escribían en ese mismo campo y /sys lo
+            // imprimía después como si fuera una lectura del teléfono.
+            val temperaturaTexto = if (hardwareTelemetry.batteryTemperatureC >= 0f) {
+                "3. Temperatura de batería: ${"%.1f".format(hardwareTelemetry.batteryTemperatureC)}°C (medida por BatteryManager)"
+            } else {
+                "3. Temperatura de batería: sin medir (BatteryManager no ha reportado todavía)"
             }
+            Text(
+                temperaturaTexto,
+                color = if (hardwareTelemetry.batteryTemperatureC >= 42f) RedError else palette.primary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                "No hay forma de fijar la temperatura desde la app: sería un valor inventado.",
+                color = TextMuted,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(top = 4.dp)
+            )
         } else {
             Text("Modo Personalizado: Selecciona un color base.", color = TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
             Spacer(modifier = Modifier.height(8.dp))
@@ -620,4 +660,79 @@ fun ColorSwatch(label: String, color: Color) {
         Spacer(modifier = Modifier.height(2.dp))
         Text(label, fontSize = 9.sp, color = TextMuted)
     }
+}
+
+/**
+ * El teléfono tiene voces instaladas y la app no las dejaba ver: "Voz 1 / Voz 2 / Robot" sólo
+ * mueven el tono y la velocidad sobre la voz que Android traiga por defecto. Aquí se lista el
+ * inventario real del sintetizador y se elige, que es la única forma de mejorar la voz de verdad.
+ */
+@Composable
+private fun SelectorDeVozDelDispositivo(viewModel: ClawViewModel) {
+    val motor = viewModel.mobileActionEngine
+    var reintentos by remember { mutableStateOf(0) }
+    val opciones = remember(reintentos) { motor.opcionesDeVoz() }
+    var seleccion by remember { mutableStateOf(motor.vozPreferida) }
+    var aviso by remember { mutableStateOf<String?>(null) }
+
+    // TextToSpeech inicializa en otro hilo: consultado demasiado pronto, voices viene vacío y la
+    // lista se quedaría vacía para siempre sin este reintento acotado.
+    LaunchedEffect(opciones.isEmpty()) {
+        while (opciones.isEmpty() && reintentos < 12) {
+            delay(500)
+            reintentos++
+        }
+    }
+
+    Text("Voz instalada en el teléfono", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    Spacer(modifier = Modifier.height(4.dp))
+    Text(motor.estadoVoz(), color = TextMuted, fontSize = 11.sp)
+    Spacer(modifier = Modifier.height(6.dp))
+
+    FilaVoz("Automática (la de mejor calidad)", seleccion == null) {
+        if (motor.aplicarVoz(null)) {
+            seleccion = null
+            aviso = "Selección automática activada."
+        } else {
+            aviso = "El motor aún no responde: no se cambió la voz."
+        }
+    }
+    opciones.forEach { voz ->
+        FilaVoz(
+            texto = "${voz.nombre} · ${voz.idioma} · calidad ${voz.calidad}" +
+                if (voz.requiereRed) " · necesita red" else "",
+            activa = seleccion == voz.nombre
+        ) {
+            if (motor.aplicarVoz(voz.nombre)) {
+                seleccion = voz.nombre
+                aviso = "Voz aplicada: ${voz.nombre}"
+            } else {
+                aviso = "Esa voz ya no está en el motor: no se guardó."
+            }
+        }
+    }
+    if (opciones.isEmpty()) {
+        Text(
+            "Sin voces que listar (el sintetizador no expone su inventario o no terminó de iniciar).",
+            color = TextMuted,
+            fontSize = 11.sp
+        )
+    }
+    aviso?.let {
+        Text(it, color = NeonEmerald, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+    }
+}
+
+@Composable
+private fun FilaVoz(texto: String, activa: Boolean, onClick: () -> Unit) {
+    Text(
+        text = (if (activa) "● " else "○ ") + texto,
+        color = if (activa) NeonEmerald else TextSecondary,
+        fontSize = 12.sp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onClick() }
+            .padding(vertical = 5.dp, horizontal = 4.dp)
+    )
 }

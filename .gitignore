@@ -8,3 +8,11 @@ captures/
 libs/
 out*/
 *.log
+
+# Caches locales de Gradle: son binarios y de máquina, no pertenecen al historial.
+.gradle/
+build/
+local.properties
+
+# Directorio de analisis del compilador de Kotlin (K2), artefacto local.
+.kotlin/

@@ -33,7 +33,8 @@ fun TasksScreen(viewModel: ClawViewModel) {
     val palette = LocalDynamicThemePalette.current
 
     var selectedTab by remember { mutableStateOf(0) }
-    val tabs = listOf("En Progreso", "Pendientes", "Completadas")
+    // La tercera pestaña mezcla COMPLETED y ERROR, así que "Completadas" contaba también los fallos.
+    val tabs = listOf("En Progreso", "Pendientes", "Cerradas")
     
     var showAddTaskDialog by remember { mutableStateOf(false) }
 

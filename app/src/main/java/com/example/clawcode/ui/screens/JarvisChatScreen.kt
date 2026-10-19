@@ -36,9 +36,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.clawcode.ui.util.EstiloMarkdown
+import com.example.clawcode.ui.util.fragmentarMarkdown
 import com.example.clawcode.data.model.ChatMessage
 import com.example.clawcode.ui.theme.*
 import com.example.clawcode.viewmodel.ClawViewModel
@@ -206,14 +216,25 @@ fun JarvisChatScreen(
                     .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { filePickerLauncher.launch("*/*") }) {
-                    Icon(Icons.Default.AttachFile, contentDescription = "Adjuntar", tint = TextSecondary)
+                // El nombre vive en el contenedor clicable, no en el Icon: uiautomator y TalkBack
+                // leen el nodo que recibe el toque. El Icon queda decorativo para no duplicar la etiqueta.
+                IconButton(
+                    onClick = { filePickerLauncher.launch("*/*") },
+                    modifier = Modifier
+                        .testTag("btn_adjuntar_archivo")
+                        .semantics { contentDescription = "Adjuntar archivo" }
+                ) {
+                    Icon(Icons.Default.AttachFile, contentDescription = null, tint = TextSecondary)
                 }
-                
+
                 TextField(
                     value = inputText,
                     onValueChange = { inputText = it },
-                    modifier = Modifier.weight(1f),
+                    // Sin label visible: sin esta semántica el nodo sale como "edit text, unnamed".
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("input_chat_mensaje")
+                        .semantics { contentDescription = "Campo de mensaje para CLAW" },
                     placeholder = { Text("Mensaje a CLAW...", color = TextMuted) },
                     colors = TextFieldDefaults.colors(
                         focusedContainerColor = Color.Transparent,
@@ -228,8 +249,13 @@ fun JarvisChatScreen(
                 )
 
                 if (inputText.isBlank()) {
-                    IconButton(onClick = { audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }) {
-                        Icon(Icons.Default.Mic, contentDescription = "Voz", tint = TextSecondary)
+                    IconButton(
+                        onClick = { audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                        modifier = Modifier
+                            .testTag("btn_voz")
+                            .semantics { contentDescription = "Dictar un mensaje por voz" }
+                    ) {
+                        Icon(Icons.Default.Mic, contentDescription = null, tint = TextSecondary)
                     }
                 } else {
                     IconButton(
@@ -242,8 +268,10 @@ fun JarvisChatScreen(
                         modifier = Modifier
                             .size(40.dp)
                             .background(palette.primary, CircleShape)
+                            .testTag("btn_enviar_mensaje")
+                            .semantics { contentDescription = "Enviar mensaje" }
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Enviar", tint = DarkBackground)
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = DarkBackground)
                     }
                 }
             }
@@ -319,12 +347,32 @@ fun ChatBubble(message: ChatMessage, palette: DynamicThemePalette, selectedAvata
                 .padding(horizontal = if (isUser) 16.dp else 0.dp, vertical = if (isUser) 12.dp else 4.dp)
         ) {
             Text(
-                text = message.text,
+                text = anotarMarkdown(message.text),
                 color = TextPrimary,
                 fontSize = 15.sp,
                 lineHeight = 22.sp
             )
         }
+    }
+}
+
+/**
+ * El runtime contesta en Markdown; pintarlo literal dejaba los `**` a la vista en la burbuja.
+ * El parseo vive en ui/util/MarkdownInline.kt (Kotlin puro) para que el arnés de JVM lo pruebe;
+ * aquí sólo se traducen los fragmentos a spans de Compose.
+ */
+internal fun anotarMarkdown(texto: String): AnnotatedString = buildAnnotatedString {
+    fragmentarMarkdown(texto).forEach { fragmento ->
+        when (fragmento.estilo) {
+            EstiloMarkdown.NEGRITA, EstiloMarkdown.TITULO -> pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
+            EstiloMarkdown.CURSIVA -> pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+            EstiloMarkdown.CODIGO -> pushStyle(
+                SpanStyle(fontFamily = FontFamily.Monospace, background = Color(0xFF1B2A33))
+            )
+            EstiloMarkdown.NINGUNO -> Unit
+        }
+        append(fragmento.texto)
+        if (fragmento.estilo != EstiloMarkdown.NINGUNO) pop()
     }
 }
 

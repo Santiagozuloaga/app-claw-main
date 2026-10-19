@@ -71,7 +71,7 @@ fun AvatarSelectionScreen(viewModel: ClawViewModel? = null) {
         )
         
         Text(
-            text = "Elige la representación visual de tu asistente. Optimizado en vectores para cero consumo de memoria y máxima fluidez.",
+            text = "Elige la representación visual de tu asistente. Son vectores del tema, sin bitmaps: eso no significa cero consumo, solo que no carga imágenes.",
             style = MaterialTheme.typography.bodyMedium.copy(
                 color = TextSecondary
             )
@@ -85,7 +85,7 @@ fun AvatarSelectionScreen(viewModel: ClawViewModel? = null) {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "✓ Avatar guardado correctamente. Aplicado a Chat, Dashboard y Consola.",
+                    text = "Avatar aplicado en esta sesión: Chat, Dashboard, el cajón y la Consola leen la selección. No se conserva al cerrar la app, porque el modfile no tiene store.",
                     color = NeonEmerald,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,

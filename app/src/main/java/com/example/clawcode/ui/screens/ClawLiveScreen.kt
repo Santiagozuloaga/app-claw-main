@@ -25,6 +25,11 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -46,6 +51,7 @@ fun ClawLiveScreen(
     val hardware by viewModel.hardwareTelemetry.collectAsState()
     val chatMessages by viewModel.chatMessages.collectAsState()
     val tasks by viewModel.tasks.collectAsState()
+    val modfileVoz by viewModel.jarvisModfile.collectAsState()
 
     // Waveform Animation state
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
@@ -69,7 +75,9 @@ fun ClawLiveScreen(
     )
 
     var isMicMuted by remember { mutableStateOf(false) }
-    var isCameraActive by remember { mutableStateOf(false) }
+    // No existe "cámara activa": esta pantalla nunca muestra vista previa. Se guarda el resultado
+    // real del Intent de captura (Pair<Boolean,String> de executeActionIntent) para rotular el botón.
+    var resultadoCapturaCamara by remember { mutableStateOf<String?>(null) }
     var isListeningVoice by remember { mutableStateOf(false) }
     var customVoiceInput by remember { mutableStateOf("") }
     
@@ -102,8 +110,8 @@ fun ClawLiveScreen(
             speechLauncher.launch(intent)
         } catch (e: Exception) {
             isListeningVoice = false
-            // Fallback notification or toast if STT engine is absent in emulator
-            viewModel.mobileActionEngine.speak("Iniciando modo de entrada por voz. Puedes escribir o presionar los accesos directos.")
+            // El Intent del sistema no está disponible (sin motor STT): no se escucha nada, hay que escribir.
+            viewModel.mobileActionEngine.speak("El dictado del sistema no está disponible: escribe o presiona los accesos directos.")
         }
     }
 
@@ -139,7 +147,9 @@ fun ClawLiveScreen(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "JARVIS VOICE CORE EN VIVO",
+                    // No hay escucha continua: cada pulsación abre el Intent de dictado del sistema
+                    // (RecognizerIntent) para UNA frase y se cierra.
+                    text = "VOZ: CAPTURA ÚNICA POR EL SISTEMA",
                     color = palette.primary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -147,27 +157,66 @@ fun ClawLiveScreen(
                 )
             }
             
-            // Background Live Service Toggle
+            // Escucha continua real. Antes este chip arrancaba un servicio que sólo publicaba una
+            // notificación; ahora abre SpeechRecognizer del sistema y sólo actúa si la frase
+            // transcrita empieza por la palabra clave del modfile.
             var isBackgroundModeActive by remember { mutableStateOf(false) }
+            var estadoEscucha by remember { mutableStateOf("apagada") }
+            // minSdk 24, asi que se puede preguntar directo al Context sin androidx ContextCompat.
+            val permisoAudioConcedido = context.checkSelfPermission(
+                android.Manifest.permission.RECORD_AUDIO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
             FilterChip(
                 selected = isBackgroundModeActive,
                 onClick = {
-                    isBackgroundModeActive = !isBackgroundModeActive
-                    try {
-                        if (isBackgroundModeActive) {
-                            com.example.clawcode.service.ClawLiveBackgroundService.startService(context)
-                            viewModel.mobileActionEngine.speak("Servicio Claw Live activado en segundo plano")
-                            android.widget.Toast.makeText(context, "🎙️ Service Activo en segundo plano", android.widget.Toast.LENGTH_SHORT).show()
-                        } else {
-                            com.example.clawcode.service.ClawLiveBackgroundService.stopService(context)
-                            android.widget.Toast.makeText(context, "Service desactivado", android.widget.Toast.LENGTH_SHORT).show()
+                    if (!isBackgroundModeActive && !permisoAudioConcedido) {
+                        // Sin permiso no hay micro: decir "escuchando" sería exactamente la mentira
+                        // que esta pantalla tenía antes.
+                        android.widget.Toast.makeText(
+                            context,
+                            "No se puede escuchar: falta el permiso de micrófono de CLAW en Ajustes > Aplicaciones",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        isBackgroundModeActive = !isBackgroundModeActive
+                        try {
+                            if (isBackgroundModeActive) {
+                                com.example.clawcode.service.ClawLiveBackgroundService.startService(
+                                    context, modfileVoz.wakeWord
+                                )
+                                estadoEscucha = "arrancando…"
+                                viewModel.mobileActionEngine.speak("Escucha continua activada")
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "🎙️ Escuchando: di \"${modfileVoz.wakeWord}\" seguido de la orden",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                com.example.clawcode.service.ClawLiveBackgroundService.stopService(context)
+                                estadoEscucha = "apagada"
+                                android.widget.Toast.makeText(
+                                    context, "Escucha continua detenida: el micrófono se cierra",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        } catch (e: Exception) {
+                            isBackgroundModeActive = false
+                            estadoEscucha = "no arrancó"
+                            android.widget.Toast.makeText(
+                                context, "No se pudo controlar la escucha: ${e.localizedMessage}",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
                         }
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                        android.widget.Toast.makeText(context, "Estado: Modo segundo plano listo (${e.localizedMessage})", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 },
-                label = { Text(if (isBackgroundModeActive) " 🎙️ Fuera de App (ON)" else "Fuera de App (OFF)", fontSize = 10.sp) },
+                label = {
+                    Text(
+                        if (isBackgroundModeActive) " 🎙️ ${modfileVoz.wakeWord} · $estadoEscucha"
+                        else "Escucha continua (OFF)",
+                        fontSize = 10.sp
+                    )
+                },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = palette.primary.copy(alpha = 0.25f),
                     selectedLabelColor = palette.primary
@@ -211,7 +260,12 @@ fun ClawLiveScreen(
             ) {
                 Icon(
                     imageVector = if (isMicMuted) Icons.Default.MicOff else Icons.Default.GraphicEq,
-                    contentDescription = "Voice Indicator",
+                    // "Voice Indicator" no decía nada: el orbe es el único aviso visual del estado
+                    // del micro, así que el estado tiene que estar en la etiqueta.
+                    contentDescription = if (isMicMuted)
+                        "Micrófono silenciado"
+                    else
+                        "Micrófono activo: listo para una frase",
                     tint = if (isMicMuted) RedError else palette.primary,
                     modifier = Modifier.size(42.dp)
                 )
@@ -221,7 +275,13 @@ fun ClawLiveScreen(
         Spacer(modifier = Modifier.height(12.dp))
         
         Text(
-            text = if (isMicMuted) "MICRÓFONO DESACTIVADO" else if (isListeningVoice) "ESCUCHANDO VOZ DEL OPERADOR..." else "JARVIS LISTO Y ESCUCHANDO",
+            // "LISTO Y ESCUCHANDO" afirmaba una escucha continua que no existe: el micrófono sólo se
+            // abre con el Intent de dictado del sistema, y para una sola frase.
+            text = when {
+                isMicMuted -> "CAPTURA DE VOZ SIN SOLICITUD PENDIENTE"
+                isListeningVoice -> "DICTADO DEL SISTEMA ABIERTO: UNA FRASE"
+                else -> "NO ESCUCHA CONTINUAMENTE: PULSA EL MICRÓFONO PARA UNA FRASE"
+            },
             color = if (isMicMuted) RedError else palette.primary,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
@@ -245,7 +305,8 @@ fun ClawLiveScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("TRANSCRIPCIÓN EN TIEMPO REAL", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TextMuted)
+                    // Renderiza chatMessages (historial del chat); nunca fue transcripción de audio.
+                    Text("HISTORIAL DEL CHAT (NO TRANSCRIPCIÓN DE AUDIO)", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TextMuted)
                     Text("${chatMessages.size} Mensajes", fontSize = 9.sp, color = palette.primary)
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -321,20 +382,19 @@ fun ClawLiveScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf("Estado Sistema", "Reporte RAM", "Tomar Foto", "Escanear OCR").forEach { prompt ->
+                listOf("Estado Sistema", "Reporte RAM", "Tomar Foto", "OCR (sin motor)").forEach { prompt ->
                     Surface(
                         color = palette.surface,
                         shape = RoundedCornerShape(10.dp),
                         border = androidx.compose.foundation.BorderStroke(1.dp, palette.border),
                         onClick = {
+                            // El motor ya detecta y ejecuta la acción a partir de la frase: llamarla
+                            // también aquí abría la cámara dos veces y repetía el aviso de OCR.
                             when (prompt) {
                                 "Tomar Foto" -> {
-                                    isCameraActive = true
-                                    viewModel.mobileActionEngine.executeActionIntent("take_photo_camera", emptyMap())
                                     handleUserVoicePrompt("Toma una foto con la cámara")
                                 }
-                                "Escanear OCR" -> {
-                                    viewModel.mobileActionEngine.executeActionIntent("scan_image_ocr", emptyMap())
+                                "OCR (sin motor)" -> {
                                     handleUserVoicePrompt("Extrae texto con OCR")
                                 }
                                 "Estado Sistema" -> {
@@ -369,7 +429,11 @@ fun ClawLiveScreen(
                     value = customVoiceInput,
                     onValueChange = { customVoiceInput = it },
                     placeholder = { Text("Escribe o habla a JARVIS...", fontSize = 11.sp, color = TextMuted) },
-                    modifier = Modifier.weight(1f),
+                    // Sin label visible -> sin esto el volcado lo saca como "edit text, unnamed".
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("input_live_voz")
+                        .semantics { contentDescription = "Campo de texto o voz para JARVIS" },
                     shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = palette.primary,
@@ -395,10 +459,20 @@ fun ClawLiveScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .background(palette.primary, CircleShape)
+                        // La misma tecla hace dos cosas distintas según haya texto o no; "Action"
+                        // no permitía ni hablar de ella ni pulsarla desde un volcado.
+                        .testTag("btn_enviar_o_dictar")
+                        .semantics {
+                            contentDescription = if (customVoiceInput.isNotBlank())
+                                "Enviar el texto escrito a JARVIS"
+                            else
+                                "Dictar una frase por micrófono"
+                            role = Role.Button
+                        }
                 ) {
                     Icon(
                         imageVector = if (customVoiceInput.isNotBlank()) Icons.Default.Send else Icons.Default.Mic,
-                        contentDescription = "Action",
+                        contentDescription = null,
                         tint = DarkBackground
                     )
                 }
@@ -433,40 +507,51 @@ fun ClawLiveScreen(
                             if (isMicMuted) RedError.copy(alpha = 0.2f) else palette.primary.copy(alpha = 0.2f),
                             CircleShape
                         )
+                        // Es un conmutador: el color era el único que comunicaba el estado, y eso
+                        // no llega ni a TalkBack ni a un volcado de accesibilidad.
+                        .testTag("btn_conmutar_microfono")
+                        .semantics {
+                            contentDescription = "Silenciar o reactivar el micrófono"
+                            role = Role.Switch
+                            stateDescription = if (isMicMuted) "silenciado" else "activo"
+                        }
                 ) {
                     Icon(
                         imageVector = if (isMicMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                        contentDescription = "Mic",
+                        contentDescription = null,
                         tint = if (isMicMuted) RedError else palette.primary
                     )
                 }
                 
-                // Camera
+                // Cámara: no hay vista previa en esta pantalla, así que el botón no "enciende" nada;
+                // lanza el Intent de captura del sistema y conserva el resultado real que devuelve
+                // executeActionIntent (Pair<Boolean, String>).
                 IconButton(
-                    onClick = { 
-                        isCameraActive = !isCameraActive 
-                        if (isCameraActive) {
-                            viewModel.mobileActionEngine.executeActionIntent("take_photo_camera", emptyMap())
-                        }
+                    onClick = {
+                        val (lanzada, detalle) = viewModel.mobileActionEngine.executeActionIntent("take_photo_camera", emptyMap())
+                        resultadoCapturaCamara = if (lanzada) detalle else "Nada lanzado: $detalle"
                     },
                     modifier = Modifier
                         .size(48.dp)
                         .background(
-                            if (isCameraActive) palette.secondary.copy(alpha = 0.2f) else palette.surface,
+                            if (resultadoCapturaCamara != null) palette.secondary.copy(alpha = 0.2f) else palette.surface,
                             CircleShape
                         )
                 ) {
                     Icon(
-                        imageVector = if (isCameraActive) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                        contentDescription = "Cam",
-                        tint = if (isCameraActive) palette.secondary else TextSecondary
+                        // Videocam/VideocamOff insinuaban un stream en vivo que no existe: es un solo
+                        // disparo IMAGE_CAPTURE y el rótulo dice lo que pasó con ese disparo.
+                        imageVector = Icons.Default.PhotoCamera,
+                        contentDescription = resultadoCapturaCamara
+                            ?: "Lanzar captura de cámara (no hay vista previa en esta pantalla)",
+                        tint = if (resultadoCapturaCamara != null) palette.secondary else TextSecondary
                     )
                 }
                 
                 // End Call
                 IconButton(
                     onClick = {
-                        viewModel.mobileActionEngine.speak("Sesión de voz JARVIS finalizada.")
+                        viewModel.mobileActionEngine.speak("Modo de voz terminado: no queda ninguna escucha abierta.")
                         onNavigateBack()
                     },
                     modifier = Modifier.size(48.dp).background(RedError, CircleShape)

@@ -17,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,7 +77,12 @@ fun MemoryScreen(
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "${memories.sumOf { it.tokenCount }} tokens de contexto total",
+                                // tokenCount es value.length / 4 (ClawEngine.addMemory, linea 1463):
+                                // ninguna tokenizacion real detras. El descargo tenia el signo al
+                                // reves ("x4"), o sea mentia sobre la mentira: decia que el numero
+                                // estaba inflado cuando esta dividido.
+                                text = "${memories.sumOf { it.value.length }} caracteres guardados • " +
+                                        "'${memories.sumOf { it.tokenCount }} tokens' es ≈ caracteres ÷ 4 (1 token ≈ 4 caracteres), no tokens medidos",
                                 style = MaterialTheme.typography.bodySmall.copy(color = TextSecondary)
                             )
                         }
@@ -87,8 +94,12 @@ fun MemoryScreen(
                                 .border(1.dp, palette.primary, RoundedCornerShape(10.dp))
                                 .size(36.dp)
                                 .testTag("btn_add_memory")
+                                // La etiqueta va en el contenedor clicable, no en el Icon: en el
+                                // volcado de uiautomator el nodo del IconButton y el del Icon salen
+                                // separados, y el del IconButton era uno de los 14 sin nombre.
+                                .semantics { contentDescription = "Añadir memoria" }
                         ) {
-                            Icon(imageVector = Icons.Default.Add, contentDescription = "Añadir Memoria", tint = palette.primary)
+                            Icon(imageVector = Icons.Default.Add, contentDescription = null, tint = palette.primary)
                         }
                     }
 
@@ -114,11 +125,14 @@ fun MemoryScreen(
                                 strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Compactando tokens...", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            // El compactador ya llama al proveedor configurado: si no responde, deja
+                            // la bóveda intacta y lo dice en consola. El rótulo no puede prometer lo
+                            // contrario ni decir "no libera nada" cuando ahora sí libera.
+                            Text("Resumiendo con el runtime configurado…", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         } else {
                             Icon(imageVector = Icons.Default.Compress, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Compactar Memoria", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("Compactar con el runtime configurado", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }

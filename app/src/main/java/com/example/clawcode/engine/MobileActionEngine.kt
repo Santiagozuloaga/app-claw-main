@@ -30,21 +30,118 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
     }
 
     override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            val result = tts?.setLanguage(Locale("es", "ES"))
-            if (result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED) {
-                isTtsReady = true
+        if (status != TextToSpeech.SUCCESS) return
+        // El teléfono está en es-CO: se prueban variantes hispanohablantes en orden y se guarda la
+        // primera que el motor acepte, en lugar de fijar es-ES a ciegas como hacía antes.
+        val idiomaAceptado = listOf(Locale("es", "CO"), Locale("es", "US"), Locale("es", "ES"), Locale("es"))
+            .firstOrNull {
+                val r = tts?.setLanguage(it)
+                r != null && r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED
             }
+        if (idiomaAceptado != null) {
+            isTtsReady = true
+            idiomaActivo = idiomaAceptado.toString()
+            vozPreferida = leerVozGuardada()
+            seleccionarMejorVoz()
         }
     }
 
+    private var idiomaActivo: String? = null
+    private var vozActiva: String? = null
+
+    /** Voz elegida por el usuario, o null para "automática". Sobrevive a los reinicios. */
+    var vozPreferida: String? = null
+        private set
+
+    private fun prefsVoz() = context.getSharedPreferences("claw_voice", Context.MODE_PRIVATE)
+
+    private fun leerVozGuardada(): String? =
+        runCatching { prefsVoz().getString("voz_preferida", null) }.getOrNull()
+
+    /**
+     * El `runCatching` de antes se tragaba en silencio cualquier fallo de las preferencias: la
+     * pantalla confirmaba "voz guardada" y al reiniciar volvía la voz automática. Se guarda el
+     * motivo y se publica en [estadoVoz], que es de donde sale el texto que ve el usuario.
+     */
+    private var falloGuardadoVoz: String? = null
+
+    private fun guardarVoz(nombre: String?) {
+        falloGuardadoVoz = runCatching {
+            prefsVoz().edit().putString("voz_preferida", nombre).apply()
+        }.exceptionOrNull()?.let { "${it.javaClass.simpleName}: ${it.message ?: "sin mensaje"}" }
+    }
+
+    /**
+     * Elige la voz en español que suene mejor de las que el motor tiene instaladas. Las pistas por
+     * nombre van primero porque `quality` no distingue entre la voz neuronal embebida de Google y
+     * la vieja voz de idioma, que sonaban igual en la pantalla y muy distinto por el altavoz.
+     */
+    private fun seleccionarMejorVoz() {
+        val motor = tts ?: return
+        val disponibles = runCatching { motor.voices }.getOrNull() ?: return
+        val pedidaPorElUsuario = vozPreferida?.let { buscada -> disponibles.firstOrNull { it.name == buscada } }
+        val preferida = pedidaPorElUsuario ?: run {
+            val enEspanol = disponibles.filter { v ->
+                v.locale?.language?.startsWith("es") == true && !v.isNetworkConnectionRequired
+            }
+            listOf("seanet", "neural", "embedded", "enhanced", "-ng.", "lo-", "google", "standard")
+                .firstNotNullOfOrNull { pista ->
+                    enEspanol.filter { it.name.contains(pista, ignoreCase = true) }.maxByOrNull { it.quality }
+                }
+                ?: enEspanol.maxByOrNull { it.quality }
+        }
+        if (preferida != null) {
+            motor.setVoice(preferida)
+            vozActiva = preferida.name
+        }
+    }
+
+    /** Qué se está usando de verdad, para poder mostrarlo y no prometer una voz que no existe. */
+    fun estadoVoz(): String {
+        if (!isTtsReady) return "TTS no disponible (el motor no inicializó)"
+        val sintetizador = runCatching { android.provider.Settings.Secure.getString(
+            context.contentResolver, "tts_default_synth")?.split("/")?.firstOrNull() }.getOrNull()
+        val motor = sintetizador ?: "motor del sistema"
+        return "$motor · $idiomaActivo · voz: ${vozActiva ?: "la por defecto del sistema"}" +
+            // Sin este aviso la pantalla diría "voz guardada" sobre una escritura que falló.
+            falloGuardadoVoz?.let {
+                " · [NO GUARDADA] la preferencia no quedó en el almacén ($it) y se perderá al reiniciar"
+            }.orEmpty()
+    }
+
+    data class OpcionVoz(val nombre: String, val calidad: Int, val requiereRed: Boolean, val idioma: String)
+
+    /** Inventario real del sintetizador, para que el usuario elija oyendo y no por fe. */
+    fun opcionesDeVoz(): List<OpcionVoz> =
+        runCatching { tts?.voices.orEmpty() }.getOrNull()
+            ?.map { OpcionVoz(it.name, it.quality, it.isNetworkConnectionRequired, it.locale?.toString() ?: "?") }
+            ?.sortedWith(compareByDescending<OpcionVoz> { it.calidad }.thenBy { it.nombre })
+            .orEmpty()
+
+    /**
+     * Devuelve false si la voz pedida no existe en este motor: no se guarda una opción fantasma.
+     * `true` significa que la voz quedó aplicada EN ESTA SESIÓN; si además no pudo escribirse en
+     * las preferencias, [estadoVoz] lo dice en lugar de dar la guarda por hecha.
+     */
+    fun aplicarVoz(nombre: String?): Boolean {
+        val pedida = nombre?.takeIf { it.isNotBlank() }
+        val existe = pedida == null ||
+            runCatching { tts?.voices.orEmpty().any { it.name == pedida } }.getOrDefault(false)
+        if (!existe) return false
+        vozPreferida = pedida
+        guardarVoz(pedida)
+        if (isTtsReady) seleccionarMejorVoz()
+        return true
+    }
+
+    /** Devuelve true sólo si el texto quedó encolado de verdad; el llamador lo registra, no lo supone. */
     fun speak(
         text: String,
         voiceStyle: String = "Voz 1",
         pitchMultiplier: Float = 1.0f,
         speechRateMultiplier: Float = 1.0f
-    ) {
-        if (isTtsReady && tts != null) {
+    ): Boolean {
+        return if (isTtsReady && tts != null) {
             val basePitch = when {
                 voiceStyle.contains("Voz 2", ignoreCase = true) || voiceStyle.contains("Aguda", ignoreCase = true) || voiceStyle.contains("Femenina", ignoreCase = true) -> 1.45f
                 voiceStyle.contains("Robot", ignoreCase = true) || voiceStyle.contains("Sintética", ignoreCase = true) -> 0.45f
@@ -62,11 +159,13 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
             try {
                 tts?.setPitch(finalPitch)
                 tts?.setSpeechRate(finalRate)
-                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "JARVIS_VOICE_ID")
+                val encolado = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "JARVIS_VOICE_ID")
+                encolado == TextToSpeech.SUCCESS
             } catch (e: Exception) {
                 e.printStackTrace()
+                false
             }
-        }
+        } else false
     }
 
     fun getInstalledApps(): List<InstalledApp> {
@@ -95,25 +194,10 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
             e.printStackTrace()
         }
 
-        // Fallback / Preset default Android apps if query is limited in sandbox
-        val presetApps = listOf(
-            InstalledApp("Gmail", "com.google.android.gm", "Google Email"),
-            InstalledApp("Notion", "notion.id", "Productivity"),
-            InstalledApp("WhatsApp", "com.whatsapp", "Messaging"),
-            InstalledApp("Spotify", "com.spotify.music", "Multimedia"),
-            InstalledApp("YouTube", "com.google.android.youtube", "Multimedia"),
-            InstalledApp("Google Maps", "com.google.android.apps.maps", "Navigation"),
-            InstalledApp("Google Calendar", "com.google.android.calendar", "Productivity"),
-            InstalledApp("Ajustes / Settings", "com.android.settings", "System"),
-            InstalledApp("Cámara", "com.android.camera", "System Tools"),
-            InstalledApp("Calculadora", "com.android.calculator2", "System Tools"),
-            InstalledApp("Google Chrome", "com.android.chrome", "Browser"),
-            InstalledApp("Telegram", "org.telegram.messenger", "Messaging"),
-            InstalledApp("Instagram", "com.instagram.android", "Social"),
-            InstalledApp("Slack", "com.Slack", "Work")
-        )
-
-        return (installedAppsList + presetApps).distinctBy { it.packageName }
+        // Antes se pegaban aquí 14 apps de ejemplo (Gmail, Notion, WhatsApp, Spotify…).
+        // Esa lista fusionada alimenta el lanzador y el chat, así que una app podía
+        // "abrirse" aunque no estuviera instalada. Sólo se devuelve lo que el sistema reporta.
+        return installedAppsList.distinctBy { it.packageName }
     }
 
     fun launchAppByName(appNameQuery: String): Pair<Boolean, String> {
@@ -131,27 +215,19 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
                 speak("Abriendo la aplicación ${match.appName}")
                 Pair(true, "Lanzada app '${match.appName}' (${match.packageName})")
             } else {
-                // Direct store / web launch fallback
-                val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=${match.packageName}")).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(webIntent)
-                speak("Abriendo enlace para ${match.appName}")
-                Pair(true, "Abriendo intent para '${match.appName}'")
+                // El paquete está en la lista pero el sistema no expone Activity de lanzamiento:
+                // no se abrió la app, y decir lo contrario sería un falso éxito.
+                speak("El sistema no expone cómo abrir ${match.appName}")
+                Pair(
+                    false,
+                    "'${match.appName}' (${match.packageName}) no tiene Activity de lanzamiento accesible: no se abrió nada."
+                )
             }
         } else {
-            // Generic intent launcher
-            val genericIntent = Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_LAUNCHER)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            try {
-                context.startActivity(genericIntent)
-                speak("Buscando la aplicación $appNameQuery en el sistema")
-                Pair(true, "Buscando e intentando abrir app $appNameQuery")
-            } catch (e: Exception) {
-                Pair(false, "No se encontró la app '$appNameQuery'")
-            }
+            // Abrir el launcher genérico y reportarlo como éxito hacia parecer que la app se
+            // había iniciado. Sin coincidencia real no hay acción que anunciar.
+            speak("No encontré la aplicación $appNameQuery")
+            Pair(false, "Ninguna app instalada coincide con '$appNameQuery': no se abrió nada.")
         }
     }
 
@@ -211,7 +287,13 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
             id = "act_whatsapp",
             name = "send_whatsapp_openclaw",
             category = MobileActionCategory.MESSAGING,
-            description = "Envía o redacta mensaje de WhatsApp a través del puente OpenClaw / WhatsApp Webhook.",
+            // "Envía … a través del puente OpenClaw / WhatsApp Webhook" prometía dos cosas que no
+            // existen: ningún mensaje sale solo del teléfono y el webhook no interviene en esta
+            // ruta. Lo real es un ACTION_VIEW que abre WhatsApp con el texto ya redactado.
+            description = "Abre WhatsApp con el mensaje ya redactado para ese contacto (Intent ACTION_VIEW " +
+                "a api.whatsapp.com). El mensaje NO se envía solo: queda en la pantalla de redacción " +
+                "y lo manda el usuario. El puente OpenClaw / WhatsApp Webhook no participa: esta build " +
+                "no abre ninguna conexión con ese webhook.",
             sampleUtterance = "Mándale un WhatsApp a Maria diciendo que la reunión se posterga 10 mins",
             functionSchemaJson = """
             {
@@ -219,7 +301,7 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
               "parameters": {
                 "phone_or_contact": "STRING",
                 "message": "STRING",
-                "via_openclaw_webhook": true
+                "via_openclaw_webhook": false
               }
             }
             """.trimIndent(),
@@ -440,8 +522,13 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     context.startActivity(intent)
-                    speak("Enviando mensaje de WhatsApp a $contact")
-                    Pair(true, "WhatsApp / OpenClaw intent launched for $contact")
+                    speak("Abriendo WhatsApp con el mensaje redactado para $contact")
+                    Pair(
+                        true,
+                        "Se abrió WhatsApp con el mensaje redactado para $contact. El mensaje NO está " +
+                            "enviado: lo tiene que confirmar el usuario, y ningún webhook de OpenClaw " +
+                            "interviene en esta ruta."
+                    )
                 }
 
                 "open_spotify_media" -> {
@@ -483,8 +570,11 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     context.startActivity(intent)
-                    speak("Creando evento $title en tu calendario")
-                    Pair(true, "Calendar insert event launched '$title'")
+                    // ACTION_INSERT abre el formulario de evento nuevo prellenado: el evento no
+                    // existe hasta que el usuario pulsa guardar, así que la voz no lo da por creado.
+                    speak("Abriendo el calendario con el evento $title escrito. Pulsa guardar para crearlo.")
+                    Pair(true, "Formulario de evento nuevo abierto en el calendario con '$title' prellenado " +
+                        "(el evento no queda creado hasta que el usuario lo guarda).")
                 }
 
                 "show_map_location" -> {
@@ -531,8 +621,12 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     context.startActivity(intent)
-                    speak("Ejecutando búsqueda en Google para $query")
-                    Pair(true, "Google Search function executed for '$query'")
+                    speak("Abriendo la búsqueda de Google para $query")
+                    Pair(
+                        true,
+                        "Se abrió la búsqueda '$query' en el navegador. No es búsqueda con grounding: " +
+                            "la app no recibe los resultados de vuelta."
+                    )
                 }
 
                 "toggle_flashlight" -> {
@@ -556,9 +650,10 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
                             Pair(false, "No camera with flash found")
                         }
                     } catch (e: Exception) {
-                        val stateText = if (turnOn) "encendida" else "apagada"
-                        speak("Linterna $stateText")
-                        Pair(true, "Linterna $stateText")
+                        // Este bloque es el camino de fallo: el LED no cambió. Antes decía (y voz)
+                        // "Linterna encendida", exactamente lo contrario de lo que pasó.
+                        speak("No pude controlar la linterna")
+                        Pair(false, "El sistema rechazó el control de la linterna: ${e.message}")
                     }
                 }
 
@@ -566,8 +661,17 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
                     val cameraModule = CameraModule(context)
                     val intent = cameraModule.createCaptureIntent()
                     context.startActivity(intent)
-                    speak("Abriendo la cámara del dispositivo con módulo de permisos activo")
-                    Pair(true, "Camera capture intent launched with CameraModule")
+                    val permisoConcedido = cameraModule.hasCameraPermission()
+                    speak("Abriendo la cámara del dispositivo")
+                    // El Intent se lanza, pero nadie recoge el resultado: no hay ActivityResult
+                    // cableado en esta ruta, así que ninguna foto llega a la app ni se procesa.
+                    Pair(
+                        true,
+                        "Se envió el Intent de captura a la app de cámara. Esta build no recibe el " +
+                            "resultado de esa captura: ninguna foto vuelve a la app ni se analiza aquí. " +
+                            (if (permisoConcedido) "El permiso de cámara ya estaba concedido."
+                             else "Este módulo aún no tiene el permiso de cámara concedido.")
+                    )
                 }
 
                 "scan_image_ocr" -> {
@@ -587,8 +691,20 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     context.startActivity(intent)
-                    speak("Conectando con el módulo GitHub para inspeccionar $target")
-                    Pair(true, "GitHubRepositoryModule connected for repository: $target")
+                    speak("Abriendo GitHub para $target")
+                    Pair(
+                        true,
+                        "Se abrió $url en el navegador. No hay módulo GitHub conectado: la app no " +
+                            "consulta la API ni lee el repositorio, solo abre el enlace."
+                    )
+                }
+
+                "falta_datos" -> {
+                    val accion = params["accion"] ?: "la acción"
+                    val falta = params["falta"] ?: "un dato obligatorio"
+                    speak("Necesito $falta para $accion")
+                    Toast.makeText(context, "Falta $falta", Toast.LENGTH_SHORT).show()
+                    Pair(false, "No se ejecutó '$accion': falta $falta. La app no rellena ese dato por su cuenta.")
                 }
 
                 else -> {
@@ -609,9 +725,12 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
     }
 
     /**
-     * Parses natural language into function call JSON structure (FunctionGemma / Qwen 3.5 simulator)
+     * Heurística en español que mapea la frase del usuario a una acción del catálogo: palabras
+     * clave y unas cuantas regex. NO hay ningún modelo detrás: el KDoc anterior prometía una
+     * "FunctionGemma / Qwen 3.5 simulator" y en esta build no se carga ningún modelo en el proceso,
+     * así que quien interpreta es este `when`. Si la frase no cae en ninguna rama devuelve acción
+     * vacía y el turno se manda tal cual al runtime HTTP configurado.
      */
-    // replaced function
     fun parseNaturalLanguageToFunctionCall(prompt: String): Pair<String, Map<String, String>> {
         val lower = prompt.lowercase()
         return when {
@@ -634,11 +753,17 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
                 )
             }
             lower.contains("correo") || lower.contains("gmail") || lower.contains("email") -> {
-                val recipient = if (lower.contains("a ")) prompt.substringAfter("a ").substringBefore(" ").trim() else "contacto@ejemplo.com"
-                Pair(
-                    "open_gmail_compose",
-                    mapOf("recipient" to recipient, "subject" to "Mensaje enviado desde CLAW", "body" to prompt)
-                )
+                val destinatario = Regex("(?:a|para)\\s+([\\w.+-]+@[\\w.-]+)").find(prompt)?.groupValues?.get(1)
+                if (destinatario == null) {
+                    // Antes caía en "contacto@ejemplo.com": un Intent real de redacción con un
+                    // destinatario inventado por la app.
+                    Pair("falta_datos", mapOf("accion" to "open_gmail_compose", "falta" to "el destinatario con su dirección de correo"))
+                } else {
+                    Pair(
+                        "open_gmail_compose",
+                        mapOf("recipient" to destinatario, "subject" to "Mensaje enviado desde CLAW", "body" to prompt)
+                    )
+                }
             }
             lower.contains("notion") -> {
                 val query = prompt.substringAfter("notion", "Proyectos").trim()
@@ -648,22 +773,33 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
                 )
             }
             lower.contains("whatsapp") || lower.contains("mensaj") || lower.contains("openclaw") -> {
-                Pair(
-                    "send_whatsapp_openclaw",
-                    mapOf("phone_or_contact" to "+573000000000", "message" to prompt)
-                )
+                val numero = Regex("\\+?\\d[\\d\\s-]{6,}").find(prompt)?.value?.trim()
+                if (numero == null) {
+                    // "+573000000000" era el valor por defecto: se abría WhatsApp con un número
+                    // que nadie pidió y que puede no existir.
+                    Pair("falta_datos", mapOf("accion" to "send_whatsapp_openclaw", "falta" to "el número o contacto de destino"))
+                } else {
+                    Pair("send_whatsapp_openclaw", mapOf("phone_or_contact" to numero, "message" to prompt))
+                }
             }
             lower.contains("calendario") || lower.contains("evento") || lower.contains("reunión") || lower.contains("almuerzo") -> {
                 Pair(
                     "create_calendar_event",
-                    mapOf("title" to prompt, "description" to "Creado por CLAW", "location" to "Oficina / Remoto")
+                    // "Oficina / Remoto" se escribía como ubicación que el usuario nunca dijo: el
+                    // formulario del calendario la mostraba como si fuera su pedido. Sin ubicación
+                    // en la frase, el campo queda vacío.
+                    mapOf("title" to prompt, "description" to "Creado por CLAW")
                 )
             }
             lower.contains("contacto") || lower.contains("agrega a") || lower.contains("guarda a") -> {
-                Pair(
-                    "create_contact",
-                    mapOf("name" to "Nuevo Contacto IA", "phone" to "+573001234567")
-                )
+                val telefono = Regex("\\+?\\d[\\d\\s-]{6,}").find(prompt)?.value?.trim()
+                val nombre = Regex("(?:agrega|agregar|guarda|guardar)\\s+a?\\s*(.+?)\\s+con").find(prompt)?.groupValues?.get(1)?.trim()
+                if (nombre.isNullOrBlank() || telefono == null) {
+                    // "Nuevo Contacto IA" + "+573001234567" se escribían en la agenda del usuario.
+                    Pair("falta_datos", mapOf("accion" to "create_contact", "falta" to "el nombre y el teléfono de la persona"))
+                } else {
+                    Pair("create_contact", mapOf("name" to nombre, "phone" to telefono))
+                }
             }
             lower.contains("wifi") || lower.contains("red") || lower.contains("ajustes") -> {
                 Pair(
@@ -686,7 +822,7 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
                 Pair("take_photo_camera", emptyMap())
             }
             lower.contains("ocr") || lower.contains("escanea") || lower.contains("extrae texto") -> {
-                Pair("scan_image_ocr", mapOf("image_uri" to "last_attachment"))
+                Pair("scan_image_ocr", emptyMap())
             }
             lower.contains("github") || lower.contains("repositorio") -> {
                 val query = prompt.replace("busca en github", "").replace("github", "").trim()

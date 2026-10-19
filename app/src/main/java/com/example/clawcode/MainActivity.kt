@@ -1,6 +1,7 @@
 package com.example.clawcode
 
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -35,7 +36,11 @@ enum class NavigationTab(val route: String, val title: String, val icon: ImageVe
     TASKS_LOGS("tasks_logs", "Tareas", Icons.Default.Checklist),
     MEMORY("memory", "Memoria", Icons.Default.Memory),
     CONFIG_MODFILE("config_modfile", "Sistema", Icons.Default.Settings),
-    CONSOLE("console", "Consola", Icons.Default.Terminal)
+    CONSOLE("console", "Consola", Icons.Default.Terminal),
+    // Estas dos pantallas existian y compilan desde el principio, pero no estaban en ninguna
+    // navegacion: nadie podia abrirlas. El drawer recorre values(), asi que quedan accesibles.
+    MOBILE_ACTIONS("mobile_actions", "Acciones", Icons.Default.PhoneAndroid),
+    TERMINAL("terminal", "Terminal", Icons.Default.Code)
 }
 
 class MainActivity : ComponentActivity() {
@@ -52,8 +57,7 @@ class MainActivity : ComponentActivity() {
                 customThemeColorPreset = jarvisModfile.customThemeColorPreset,
                 personality = jarvisModfile.personality,
                 taskMode = jarvisModfile.currentTaskMode,
-                temperatureC = hardwareTelemetry.batteryTemperatureC,
-                isDarkMode = jarvisModfile.isDarkMode
+                temperatureC = hardwareTelemetry.batteryTemperatureC
             ) {
                 MainAppScreen(viewModel = viewModel)
             }
@@ -80,10 +84,31 @@ fun MainAppScreen(viewModel: ClawViewModel) {
         }
     }
 
+    // El servicio de escucha no puede alcanzar el ViewModel, así que el comando dictado llega por
+    // este bus y aquí se convierte en un turno de chat normal, con su paso por el runtime.
+    DisposableEffect(viewModel) {
+        com.example.clawcode.service.BusVoz.onComando = { comando ->
+            viewModel.sendChatMessage(comando)
+        }
+        com.example.clawcode.service.BusVoz.onEstado = { estado ->
+            viewModel.registrarEstadoVoz(estado)
+        }
+        onDispose {
+            com.example.clawcode.service.BusVoz.onComando = null
+            com.example.clawcode.service.BusVoz.onEstado = null
+        }
+    }
+
     var currentTab by remember { mutableStateOf(initialTab) }
     var tabStack by remember { mutableStateOf(listOf(initialTab)) }
 
     val jarvisModfile by viewModel.jarvisModfile.collectAsStateWithLifecycle()
+    // El rótulo del cajón sale de ollamaConfig.modelName (persistido por PrefsOllamaConfigStore);
+    // la lista de conversaciones, de las sesiones reales del motor.
+    val ollamaConfig by viewModel.ollamaConfig.collectAsStateWithLifecycle()
+    val sesiones by viewModel.sesiones.collectAsStateWithLifecycle()
+    val sesionActiva by viewModel.sesionActiva.collectAsStateWithLifecycle()
+    val consoleLogs by viewModel.consoleLogs.collectAsStateWithLifecycle()
     val drawerAvatarIcon = remember(jarvisModfile.selectedAvatarId) {
         when (jarvisModfile.selectedAvatarId) {
             1 -> Icons.Default.SmartToy
@@ -161,7 +186,9 @@ fun MainAppScreen(viewModel: ClawViewModel) {
                                 )
                             )
                             Text(
-                                text = "v2.5 • Gemini & Qwen 3.5 Local",
+                                // "Gemini & Qwen 3.5 Local" prometía pesos locales que ninguna ruta
+                                // carga: el nombre mostrado es ahora el modelo HTTP realmente configurado.
+                                text = "v2.5 • runtime HTTP: ${ollamaConfig.modelName}",
                                 style = MaterialTheme.typography.bodySmall.copy(color = TextMuted)
                             )
                         }
@@ -172,6 +199,17 @@ fun MainAppScreen(viewModel: ClawViewModel) {
                     // "+ Nuevo Chat" Button (Gemini / Claude Style)
                     Button(
                         onClick = {
+                            // D9: ya no es sólo un navigateTo al hilo único. Crea una conversación
+                            // con su propio historial; con un turno en vuelo el motor la rechaza y
+                            // hay que decirlo, porque abrir el chat sin sesión nueva parece que sí fue.
+                            if (!viewModel.nuevaSesion()) {
+                                Toast.makeText(
+                                    context,
+                                    "No se creó la conversación: hay una inferencia en curso " +
+                                        "(se explica en la consola).",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
                             navigateTo(NavigationTab.JARVIS_AGENT)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = NeonEmerald),
@@ -179,6 +217,7 @@ fun MainAppScreen(viewModel: ClawViewModel) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 8.dp)
+                            .testTag("btn_nueva_sesion")
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(imageVector = Icons.Default.Add, contentDescription = "Nuevo Chat", tint = Color.Black)
@@ -189,9 +228,11 @@ fun MainAppScreen(viewModel: ClawViewModel) {
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Historial de Conversaciones (Gemini / Claude Style)
+                    // Conversaciones reales del motor. Antes esta lista pintaba 4 títulos inventados
+                    // que no cargaban nada; ahora cada fila es una sesión con su propio hilo, y la
+                    // marca de modelo sólo aparece si un turno de verdad se sirvió con él.
                     Text(
-                        text = "💬 HISTORIAL DE CONVERSACIONES",
+                        text = "💬 CONVERSACIONES (${sesiones.size})",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextMuted,
@@ -199,32 +240,72 @@ fun MainAppScreen(viewModel: ClawViewModel) {
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
                     )
 
-                    val recentChats = listOf(
-                        "Análisis de Rendimiento y Memoria NPU",
-                        "Prueba de Comandos de Voz JARVIS",
-                        "Integración de Acciones Móviles & OCR",
-                        "Configuración Modfile y Personalidad"
-                    )
+                    if (sesiones.isEmpty()) {
+                        Text(
+                            text = "Sin conversaciones todavía.",
+                            fontSize = 11.sp,
+                            color = TextMuted,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
 
-                    recentChats.forEach { chatTitle ->
+                    sesiones.forEach { sesion ->
+                        val activa = sesion.id == sesionActiva
                         NavigationDrawerItem(
                             label = {
-                                Text(
-                                    text = chatTitle,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    color = TextSecondary
+                                Column {
+                                    Text(
+                                        text = sesion.titulo,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        color = if (activa) TextPrimary else TextSecondary
+                                    )
+                                    Text(
+                                        text = if (sesion.modelo.isBlank()) "sin turnos" else "modelo: ${sesion.modelo}",
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        color = TextMuted
+                                    )
+                                }
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Default.ChatBubbleOutline,
+                                    contentDescription = null,
+                                    tint = if (activa) NeonEmerald else TextMuted,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             },
-                            icon = { Icon(imageVector = Icons.Default.ChatBubbleOutline, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp)) },
-                            selected = false,
+                            selected = activa,
                             onClick = {
+                                if (!viewModel.abrirSesion(sesion.id)) {
+                                    Toast.makeText(
+                                        context,
+                                        "No se cambió de conversación: hay una inferencia en curso.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
                                 navigateTo(NavigationTab.JARVIS_AGENT)
+                            },
+                            badge = {
+                                IconButton(
+                                    onClick = { viewModel.borrarSesion(sesion.id) },
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .testTag("btn_borrar_sesion_${sesion.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "Borrar ${sesion.titulo}",
+                                        tint = RedError,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             },
                             colors = NavigationDrawerItemDefaults.colors(
                                 unselectedContainerColor = Color.Transparent
                             ),
-                            modifier = Modifier.height(40.dp)
+                            modifier = Modifier.height(56.dp).testTag("sesion_${sesion.id}")
                         )
                     }
 
@@ -295,6 +376,42 @@ fun MainAppScreen(viewModel: ClawViewModel) {
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                // El tema calculaba aviso termico y etiquetas de modo/personalidad y nadie los leia
+                // nunca: se tiraban a la basura en cada recomposicion. Aqui se muestran.
+                val palette = LocalDynamicThemePalette.current
+                palette.thermalWarningText?.let { aviso ->
+                    Text(
+                        text = aviso,
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(RedError)
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                }
+                if (palette.activeTaskLabel.isNotBlank() || palette.activePersonalityLabel.isNotBlank()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "Modo: ${palette.activeTaskLabel}",
+                            color = palette.secondary,
+                            fontSize = 10.sp,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "Personalidad: ${palette.activePersonalityLabel}",
+                            color = TextMuted,
+                            fontSize = 10.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
                 when (currentTab) {
                     NavigationTab.DASHBOARD -> DashboardScreen(
                         viewModel = viewModel,
@@ -330,6 +447,13 @@ fun MainAppScreen(viewModel: ClawViewModel) {
                         viewModel = viewModel
                     )
                     NavigationTab.CONSOLE -> UnifiedConsoleScreen(viewModel)
+                    NavigationTab.MOBILE_ACTIONS -> MobileActionsScreen(viewModel)
+                    NavigationTab.TERMINAL -> TerminalScreen(
+                        viewModel = viewModel,
+                        consoleLogs = consoleLogs,
+                        onSendPrompt = { cmd -> viewModel.sendConsolePrompt(cmd) }
+                    )
+                }
                 }
             }
         }
