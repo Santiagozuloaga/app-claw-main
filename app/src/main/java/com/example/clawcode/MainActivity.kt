@@ -261,7 +261,9 @@ fun MainAppScreen(viewModel: ClawViewModel) {
                                         color = if (activa) TextPrimary else TextSecondary
                                     )
                                     Text(
-                                        text = if (sesion.modelo.isBlank()) "sin turnos" else "modelo: ${sesion.modelo}",
+                                        // El campo que se mira es el modelo de la sesion, no cuantos
+                                        // turnos tiene: una sesion migrada con 15 turnos decia "sin turnos".
+                                        text = if (sesion.modelo.isBlank()) "sin modelo" else "modelo: ${sesion.modelo}",
                                         fontSize = 10.sp,
                                         maxLines = 1,
                                         color = TextMuted

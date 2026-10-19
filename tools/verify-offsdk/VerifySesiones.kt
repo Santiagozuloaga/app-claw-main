@@ -391,6 +391,23 @@ fun main() {
         runtime.stop()
     }
 
+    // Invariante de fuente, nacido de una medicion en el Vivo el 18-10: una sesion migrada con 15
+    // turnos se anunciaba como "sin turnos" porque la etiqueta se decide por el MODELO guardado.
+    val posiblesCajon = listOf(
+        "../../app/src/main/java/com/example/clawcode/MainActivity.kt",
+        "../app-claw-main/app/src/main/java/com/example/clawcode/MainActivity.kt",
+        "app-claw-main/app/src/main/java/com/example/clawcode/MainActivity.kt"
+    )
+    val cajon = posiblesCajon.map { java.io.File(it) }.firstOrNull { it.isFile }
+    if (cajon == null) {
+        check("SS-12 se localiza la fuente del cajon", false, "ninguna ruta de MainActivity.kt existe")
+    } else {
+        val src = cajon.readText().lines().joinToString("\n") { it.substringBefore("//") }
+        check("SS-12 el cajon no anuncia 'sin turnos' por no tener modelo registrado",
+            !src.contains("\"sin turnos\"") && src.contains("\"sin modelo\""),
+            "sin_turnos=${src.contains("\"sin turnos\"")} sin_modelo=${src.contains("\"sin modelo\"")}")
+    }
+
     println()
     println(if (failures == 0) "RESULTADO SESIONES: 0 FAIL" else "RESULTADO SESIONES: $failures FAIL")
     if (failures > 0) kotlin.system.exitProcess(1)
