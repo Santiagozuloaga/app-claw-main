@@ -226,7 +226,10 @@ data class SearchGroundingResult(
 )
 
 data class OllamaConfig(
-    val hostUrl: String = "http://10.0.2.2:11434",
+    // 127.0.0.1 es la via que funciona en un telefono real con `adb reverse tcp:11434`. El alias
+    // del emulador (10.0.2.2) no existe fuera de ese emulador, y era el valor con el que la app
+    // arrancaba de fabrica: en el Vivo el primer turno moria con ConnectException.
+    val hostUrl: String = "http://127.0.0.1:11434",
     val modelName: String = "qwen3.5:custom-claw",
     val openClawWebhookUrl: String = "https://api.openclaw.io/v1/whatsapp/webhook",
     // La app no tiene runtime en proceso: el valor de fábrica no puede decir "local".

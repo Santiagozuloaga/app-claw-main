@@ -556,14 +556,18 @@ fun QwenBridgeTestingContent(
                     Button(
                         onClick = {
                             scope.launch {
+                                // El puente resuelve contra el catalogo real del runtime; aqui solo
+                                // hace falta el nombre preferido. Sin tamano, hash ni URL escritos a
+                                // mano: viajaba un sha256 "f3a2b..." y 1,94 GB que no correspondian
+                                // a nada descargado ni medido.
                                 val descriptor = ModelDescriptor(
-                                    id = "qwen-3.5-3b-gguf",
-                                    name = "Qwen 3.5 3B GGUF",
-                                    version = "3.5",
-                                    type = "gguf",
-                                    sizeBytes = 1940000000L,
-                                    sha256 = "f3a2b...",
-                                    downloadUrl = "https://huggingface.co/Qwen/Qwen3.5-3B-GGUF"
+                                    id = ollamaConfig.modelName,
+                                    name = ollamaConfig.modelName,
+                                    version = "",
+                                    type = "ollama",
+                                    sizeBytes = 0L,
+                                    sha256 = "",
+                                    downloadUrl = ""
                                 )
                                 qwenBridge.loadQwenModelAsync(descriptor)
                             }
@@ -571,7 +575,7 @@ fun QwenBridgeTestingContent(
                         colors = ButtonDefaults.buttonColors(containerColor = NeonPurple),
                         shape = RoundedCornerShape(8.dp)
                     ) {
-                        Text("Cargar Tensores Async", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("Verificar modelo en el runtime", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
 
                     OutlinedButton(

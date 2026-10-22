@@ -93,7 +93,7 @@ class QwenModelBridgeService(
             _bridgeState.value = QwenModelBridgeState.Loading(85, "Leyendo peso y cuantización reales de '${resolved.name}'...")
 
             activeModelName = resolved.name
-            activeQuantType = resolved.quantType.ifBlank { modelDescriptor.quantType }
+            activeQuantType = resolved.quantType.ifBlank { "sin dato del runtime" }
             activeContextLength = resolved.contextLength
 
             _bridgeState.value = QwenModelBridgeState.Ready(

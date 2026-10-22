@@ -10,9 +10,12 @@ data class ModelDescriptor(
     val downloadUrl: String,
     val contextLength: Int = 8192,
     val recommendedRamMb: Int = 3072,
-    val quantType: String = "Q4_K_M",
-    val authorHuggingFace: String = "Qwen/Qwen3.5-3B-GGUF",
-    val description: String = "Modelo Qwen 3.5 optimizado para inferencia GGUF On-Device en Android."
+    // Sin valores de fabrica para lo que nadie midio: `quantType` se colaba en la pantalla como
+    // reserva del puente cuando el runtime no reportaba cuantizacion, y `description` prometia
+    // "inferencia GGUF On-Device en Android", que esta build no hace.
+    val quantType: String = "",
+    val authorHuggingFace: String = "",
+    val description: String = ""
 )
 
 enum class DownloadStatus {

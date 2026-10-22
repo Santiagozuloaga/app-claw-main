@@ -305,6 +305,28 @@ fun main() {
             !motor.contains("[VOICE_TTS_TRIGGERED]"),
         "cuando / cuando falla / sin motor")
 
+    // UI-9: ningun hash escrito a mano. ModelManagerScreen llevaba `sha256 = "f3a2b..."` en un
+    // descriptor que se pasaba al puente, con 1,94 GB de tamano inventado en el mismo literal.
+    val raizApp = listOf(
+        java.io.File("../../app/src/main/java/com/example/clawcode"),
+        java.io.File("../app-claw-main/app/src/main/java/com/example/clawcode"),
+        java.io.File("app-claw-main/app/src/main/java/com/example/clawcode")
+    ).firstOrNull { it.isDirectory } ?: error("no se encuentra el arbol de la app")
+    val patronHash = Regex("sha256\\s*=\\s*\"([^\"]*)\"")
+    val hex64 = Regex("^[0-9a-fA-F]{64}$")
+    val hashesInventados = mutableListOf<String>()
+    var ficherosLeidos = 0
+    raizApp.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { f ->
+        ficherosLeidos++
+        patronHash.findAll(f.readText()).forEach { m ->
+            val v = m.groupValues[1]
+            if (v.isNotEmpty() && !hex64.matches(v)) hashesInventados.add("${f.name}:$v")
+        }
+    }
+    check("UI-9 ningún sha256 del código es un valor inventado",
+        hashesInventados.isEmpty() && ficherosLeidos >= 40,
+        "ficheros=$ficherosLeidos inventados=${hashesInventados.take(3)}")
+
     println()
     println(if (failures == 0) "RESULTADO UI-CAPACIDADES: 0 FAIL" else "RESULTADO UI-CAPACIDADES: $failures FAIL")
 }
