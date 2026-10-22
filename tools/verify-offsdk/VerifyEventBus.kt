@@ -106,6 +106,22 @@ fun main() {
     check("EB-8 PluginManager y AutomationEngine (metodos vacios, cero referencias) no vuelven",
         shellsFuera, "ficheros ausentes del arbol")
 
+    // EB-9 : vocabulario muerto. Cada tipo declarado en AppEvent tiene que tener al menos un emisor
+    // real en el arbol. Antes de esto habia cuatro tipos sin nadie que los publicara, y dos
+    // (FileParsed, PluginTriggered) nombraban capacidades que la app no tiene.
+    val ficheroEventos = rutaFuente("core/AppEvent.kt") ?: error("no se encuentra core/AppEvent.kt")
+    val raizApp = ficheroEventos.parentFile?.parentFile ?: error("no se resuelve la raiz de la app")
+    val declarados = Regex("""data class (\w+)\(""")
+        .findAll(ficheroEventos.readText())
+        .map { it.groupValues[1] }.toSet()
+    val cuerpoApp = raizApp.walkTopDown()
+        .filter { it.isFile && it.extension == "kt" && it != ficheroEventos }
+        .joinToString("\n") { it.readText() }
+    val huerfanos = declarados.filter { !cuerpoApp.contains("AppEvent.$it(") }
+    check("EB-9 todo tipo de AppEvent tiene quien lo publique",
+        declarados.size >= 2 && huerfanos.isEmpty(),
+        "declarados=${declarados.size} huerfanos=$huerfanos")
+
     println()
     if (failures == 0) println("RESULTADO EVENTBUS: 0 FAIL")
     else println("RESULTADO EVENTBUS: $failures FAIL")
