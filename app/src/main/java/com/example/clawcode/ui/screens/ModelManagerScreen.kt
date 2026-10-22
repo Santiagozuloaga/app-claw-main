@@ -230,7 +230,8 @@ fun ModelManagerScreen(viewModel: ClawViewModel) {
                     lastTestResult = lastTestResult,
                     testPromptInput = testPromptInput,
                     onPromptChange = { testPromptInput = it },
-                    scope = scope
+                    scope = scope,
+                    nombreConfigurado = ollamaConfig.modelName
                 )
             }
         }
@@ -522,7 +523,8 @@ fun QwenBridgeTestingContent(
     lastTestResult: com.example.clawcode.core.model.QwenTestInferenceResult?,
     testPromptInput: String,
     onPromptChange: (String) -> Unit,
-    scope: kotlinx.coroutines.CoroutineScope
+    scope: kotlinx.coroutines.CoroutineScope,
+    nombreConfigurado: String
 ) {
     Column(
         modifier = Modifier
@@ -561,8 +563,8 @@ fun QwenBridgeTestingContent(
                                 // mano: viajaba un sha256 "f3a2b..." y 1,94 GB que no correspondian
                                 // a nada descargado ni medido.
                                 val descriptor = ModelDescriptor(
-                                    id = ollamaConfig.modelName,
-                                    name = ollamaConfig.modelName,
+                                    id = nombreConfigurado,
+                                    name = nombreConfigurado,
                                     version = "",
                                     type = "ollama",
                                     sizeBytes = 0L,
