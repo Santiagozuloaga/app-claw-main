@@ -30,7 +30,9 @@ open class Context {
     // Directorios reales de cara al código de la app: ModelStorage/ModelDownloadManager escriben
     // y leen ficheros de verdad, así que la descarga se puede verificar con bytes reales.
     val filesDir: java.io.File get() = FakeFileDirs.forContext(this)
-    open fun getExternalFilesDir(@Suppress("UNUSED_PARAMETER") type: String?): java.io.File =
+    // Nullable igual que el Context real: el código de la app tiene que poder tomar la rama de
+    // "almacén externo no disponible" aunque el arnés siempre entregue carpeta.
+    open fun getExternalFilesDir(@Suppress("UNUSED_PARAMETER") type: String?): java.io.File? =
         FakeFileDirs.forContext(this)
 
     // Las tres cachés que DiskSpaceManager vacía: carpetas reales bajo la raíz del Context, para que

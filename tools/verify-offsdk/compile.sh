@@ -64,6 +64,11 @@ SRC=(
   "$V/stub/AndroidOs.kt"
   "$V/stub/AndroidxLifecycle.kt"
   "$V/stub/HardwareTelemetryUtils.kt"
+  # Bitmap funcional: la ruta de la cámara (ClawViewModel.recibirCapturaDeCamara) escribe PNGs de
+  # verdad, así que los bytes que declara el chat se pueden medir en disco y el fallo se puede forzar.
+  "$V/stub/AndroidGraphics.kt"
+  # Regla de anuncio de accesibilidad: es Kotlin puro (sin Android), así que entra ejecutable.
+  "$APP/service/AnunciadorAccesibilidad.kt"
 
   "$V/stub/MobileActionEngine.kt"
   "$V/VerifyMain.kt"
@@ -82,6 +87,12 @@ SRC=(
   "$V/VerifyChatLoading.kt"
   "$V/VerifyAsyncLoop.kt"
   "$V/VerifyActionResult.kt"
+  # Arnés de la captura de cámara real (tarea #58): ejecuta ClawViewModel.recibirCapturaDeCamara
+  # contra un Bitmap funcional y fija por fuente el contrato de MainActivity y del motor.
+  "$V/VerifyCaptura.kt"
+  # Accesibilidad v1 (tarea #52): ejecuta la regla de qué se anuncia y fija por fuente el tendido en
+  # MainActivity, el manifiesto sin AccessibilityService y el XML que ya no debe existir.
+  "$V/VerifyAccesibilidad.kt"
   "$V/VerifyStreaming.kt"
   "$V/VerifySystemMonitor.kt"
   "$V/VerifyDownload.kt"

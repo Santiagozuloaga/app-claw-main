@@ -260,6 +260,45 @@ class ClawViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Único consumidor del `ActivityResult` de la cámara. Escribe el PNG en el almacén externo de la
+     * app y le informa al chat los píxeles y los bytes que salieron del fichero; si no hubo imagen
+     * o la escritura falló, dice cuál de los dos pasó. No intenta analizar la foto: no hay OCR.
+     */
+    fun recibirCapturaDeCamara(bitmap: android.graphics.Bitmap?) {
+        if (bitmap == null) {
+            engine.notificarCapturaFallada("la pantalla de cámara se cerró sin devolver imagen")
+            return
+        }
+        val ancho = bitmap.width
+        val alto = bitmap.height
+        val directorio = getApplication<Application>().getExternalFilesDir(
+            android.os.Environment.DIRECTORY_PICTURES
+        )
+        if (directorio == null) {
+            bitmap.recycle()
+            engine.notificarCapturaFallada("el almacén externo de la app no está disponible en este dispositivo")
+            return
+        }
+        val fichero = java.io.File(directorio, "captura-${System.currentTimeMillis()}.png")
+        val escrita = runCatching {
+            java.io.FileOutputStream(fichero).use { salida ->
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, salida)
+            }
+        }
+        bitmap.recycle()
+        val fallo = escrita.exceptionOrNull()
+        if (fallo != null || !escrita.getOrDefault(false)) {
+            fichero.delete()
+            engine.notificarCapturaFallada(
+                "la cámara devolvió ${ancho}x${alto} px pero el PNG no se pudo escribir en " +
+                    "${fichero.absolutePath}: ${fallo?.message ?: "compress() devolvió false"}"
+            )
+            return
+        }
+        engine.notificarCapturaGuardada(fichero.absolutePath, fichero.length(), ancho, alto)
+    }
+
     fun setSelectedAvatarId(avatarId: Int) {
         engine.setSelectedAvatarId(avatarId)
     }

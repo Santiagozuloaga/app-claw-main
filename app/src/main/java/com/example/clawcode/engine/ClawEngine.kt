@@ -1077,6 +1077,38 @@ class ClawEngine(
         appendConsoleLog("VOICE_CONTINUA", "[ESTADO] $estado")
     }
 
+    /**
+     * Único canal por el que una foto real entra al chat. El motor no puede saber si la captura
+     * salió: sólo lanza el contrato de cámara y quien recibe el `ActivityResult` es la pantalla.
+     * Aquí no se inventa ningún análisis: lo que se informa son las cifras que midió el llamador.
+     */
+    fun notificarCapturaGuardada(ruta: String, bytes: Long, anchoPx: Int, altoPx: Int) {
+        val texto = "Foto capturada por la cámara del sistema: ${anchoPx}x${altoPx} px, $bytes bytes " +
+            "escritos en $ruta. Es la imagen que devolvió el contrato de vista previa, no la foto " +
+            "completa del sensor. Nadie la analizó: no hay OCR ni visión que convierta la imagen a texto."
+        anadirBurbujaJarvis("CAMARA", "[GUARDADA] ${anchoPx}x${altoPx} px, $bytes bytes", texto)
+    }
+
+    /** Sin foto: la cámara se cerró vacía o el fichero no se pudo escribir. El motivo lo pone el llamador. */
+    fun notificarCapturaFallada(motivo: String) {
+        val texto = "Captura de cámara sin resultado: $motivo. No hay fichero que abrir ni analizar " +
+            "y ningún texto salió de una imagen."
+        anadirBurbujaJarvis("CAMARA", "[SIN RESULTADO] $motivo", texto)
+    }
+
+    private fun anadirBurbujaJarvis(tag: String, detalleConsola: String, texto: String) {
+        appendConsoleLog(tag, "[ESTADO] $detalleConsola")
+        _chatMessages.update {
+            it + ChatMessage(
+                id = UUID.randomUUID().toString(),
+                sender = "JARVIS",
+                text = texto,
+                timestamp = horaLocal()
+            )
+        }
+        persistirHistorial()
+    }
+
     private fun appendConsoleLog(sender: String, message: String) {
         _consoleLogs.update {
             it + ConsoleLog(

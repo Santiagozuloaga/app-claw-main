@@ -36,7 +36,10 @@ abstract class ViewModel {
 }
 
 abstract class AndroidViewModel(private val application: Application) : ViewModel() {
-    fun getApplication(): Application = application
+    // Firma real: `public <T extends Application> T getApplication()`. Con el método no genérico el
+    // código idiomático de la app (getApplication<Application>()) no compila aquí aunque sí en Gradle,
+    // y ese desvío taparía rutas como la de la captura de cámara.
+    fun <T : Application> getApplication(): T = application as T
 }
 
 val ViewModel.viewModelScope: CoroutineScope get() = stubScope

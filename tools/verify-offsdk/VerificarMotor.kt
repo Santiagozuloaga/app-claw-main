@@ -46,9 +46,9 @@ import kotlinx.coroutines.runBlocking
  *  - `runtimeSnapshot()` mandaba al modelo `conectado=true`, "CPU 0%" y "batería -1%" como si fueran
  *    lecturas; `/sys status` juraba "runtime confirmado por inferencia previa" con el
  *    `isConnected=true` de fábrica, antes del primer turno.
- *  - Las cáscaras sin ningún instanciador (browser/, sage/, vision/) se borraron, y el código muerto
- *    que se queda (FileParserEngine, MobileActionEngine, GitHubRepositoryModule, CameraModule) tiene
- *    que decir la verdad de lo que hace.
+ *  - Las cáscaras sin ningún instanciador (browser/, sage/, vision/, CameraModule) se borraron, y el
+ *    código muerto que se queda (FileParserEngine, GitHubRepositoryModule) tiene que decir la verdad
+ *    de lo que hace.
  *
  * Lo que NO prueba: nada que dependa de Compose (que el saludo se lea en pantalla), del
  * sintetizador de voz real, de los Intents del sistema ni de un ContentResolver de verdad; las
@@ -502,10 +502,18 @@ fun main() {
     check("MH-29 y el resultado que recibe el chat lo repite",
         acciones.contains("El mensaje NO está enviado"),
         "el Pair(true, …) ya no se limita a 'intent launched'")
-    check("MH-30 la cámara declara que el resultado de la captura no vuelve a la app",
-        acciones.contains("Esta build no recibe el") &&
-            !acciones.contains("con permiso de cámara ya concedido"),
-        "ninguna foto llega ni se analiza por esta ruta")
+    // MH-30 cambió de contrato el 22-10. Antes la rama hacía context.startActivity() de
+    // ACTION_IMAGE_CAPTURE — Android lo deniega a quien declara CAMERA sin tenerla concedida
+    // (medido en el Vivo: "Permission Denial ... with revoked permission android.permission.CAMERA")
+    // — y por honestidad tenía que confesar que ninguna foto volvía. Ahora delega en el
+    // ActivityResultLauncher de la pantalla, que sí devuelve la imagen, así que lo que se exige es
+    // que el Intent propio haya desaparecido del motor.
+    check("MH-30 la captura de cámara usa el lanzador de la pantalla y no su propio Intent",
+        !accionesCod.contains("ACTION_IMAGE_CAPTURE") &&
+            accionesCod.contains("lanzadorCaptura") &&
+            accionesCod.contains("lanzador()") &&
+            !acciones.contains("Esta build no recibe el"),
+        "sin ACTION_IMAGE_CAPTURE en el motor y el lanzador inyectado es el que se invoca")
     check("MH-31 OCR sigue declarado como ausente (no se reabrió la mentira)",
         acciones.contains("Ninguna imagen llegó a OCR en esta ruta"),
         "la rama scan_image_ocr devuelve false")
@@ -539,11 +547,20 @@ fun main() {
             githubCrudo.contains("código muerto en esta build") &&
             sinComentarios(github.readText()).contains("class GitHubRepositoryModule"),
         instanciadoresGithub.joinToString().ifEmpty { "0 instanciadores, KDoc presente" })
-    val camara = rutaFuente("engine/CameraModule.kt") ?: error("CameraModule.kt no está en el árbol")
-    check("MH-35 CameraModule declara que su parseo de foto no está cableado",
-        prosaDeDocumento(camara.readText()).contains("Nadie llama a este método en esta build") &&
-            sinComentarios(camara.readText()).contains("fun processCapturedImageStream"),
-        "se presenta como punto de entrada previsto, no como función activa")
+    // MH-35 era "CameraModule declara que su parseo de foto no está cableado". La caja se borró el
+    // 22-10: al cablearse la captura real, el motor dejó de instanciarla y processCapturedImageStream
+    // se quedó sin llamador. El assert se invierte: si alguien la resucita como cáscara, revienta.
+    check("MH-35 CameraModule (sin instanciador desde la captura real) no vuelve al árbol",
+        rutaFuente("engine/CameraModule.kt") == null,
+        rutaFuente("engine/CameraModule.kt")?.path ?: "fichero ausente del árbol")
+    val refsCamara = mutableListOf<String>()
+    arbolApp.walkTopDown().filter { it.isFile && it.extension == "kt" && it.name != "CameraModule.kt" }
+        .forEach { f ->
+            if (sinComentarios(f.readText()).contains("CameraModule")) refsCamara += f.name
+        }
+    check("MH-43 nada del código vuelve a nombrar CameraModule",
+        refsCamara.isEmpty(),
+        refsCamara.joinToString(", ").ifEmpty { "0 referencias en el árbol de la app" })
 
     println()
     println("--- MH-38: auto-prueba del lector de fuente (los asserts de texto no son vacíos) ---")

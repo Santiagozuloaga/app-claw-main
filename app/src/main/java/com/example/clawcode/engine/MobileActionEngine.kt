@@ -21,6 +21,11 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
 
+    // Lo registra la pantalla con su propio ActivityResultLauncher. El motor no puede lanzar la
+    // cámara por su cuenta: context.startActivity() con ACTION_IMAGE_CAPTURE se rechaza cuando la
+    // app declara CAMERA sin tenerla concedida.
+    var lanzadorCaptura: (() -> Unit)? = null
+
     init {
         try {
             tts = TextToSpeech(context, this)
@@ -658,20 +663,30 @@ class MobileActionEngine(private val context: Context) : TextToSpeech.OnInitList
                 }
 
                 "take_photo_camera" -> {
-                    val cameraModule = CameraModule(context)
-                    val intent = cameraModule.createCaptureIntent()
-                    context.startActivity(intent)
-                    val permisoConcedido = cameraModule.hasCameraPermission()
-                    speak("Abriendo la cámara del dispositivo")
-                    // El Intent se lanza, pero nadie recoge el resultado: no hay ActivityResult
-                    // cableado en esta ruta, así que ninguna foto llega a la app ni se procesa.
-                    Pair(
-                        true,
-                        "Se envió el Intent de captura a la app de cámara. Esta build no recibe el " +
-                            "resultado de esa captura: ninguna foto vuelve a la app ni se analiza aquí. " +
-                            (if (permisoConcedido) "El permiso de cámara ya estaba concedido."
-                             else "Este módulo aún no tiene el permiso de cámara concedido.")
-                    )
+                    // context.startActivity() con ACTION_IMAGE_CAPTURE lo deniega Android para
+                    // quien declara CAMERA sin tenerla concedida (medido en el Vivo: "Permission
+                    // Denial ... with revoked permission"). El contrato del sistema, en cambio,
+                    // concede el permiso efímero para ESA petición y además devuelve la foto.
+                    val lanzador = lanzadorCaptura
+                    if (lanzador == null) {
+                        speak("No hay lanzador de captura en esta pantalla")
+                        Pair(
+                            false,
+                            "Acción de cámara no iniciada: esta ruta no tiene registrado el " +
+                                "ActivityResultLauncher de la pantalla, así que nadie puede abrir " +
+                                "la cámara del sistema."
+                        )
+                    } else {
+                        lanzador()
+                        speak("Abriendo la cámara del sistema")
+                        Pair(
+                            true,
+                            "Se pidió al sistema la captura por su propio contrato de cámara. " +
+                                "El resultado llega como mensaje nuevo de esta conversación, con " +
+                                "la ruta y los bytes reales del fichero si la foto se guarda. " +
+                                "Ninguna imagen se analiza ni se convierte a texto: no hay motor OCR."
+                        )
+                    }
                 }
 
                 "scan_image_ocr" -> {

@@ -30,9 +30,10 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- consumidor: engine/voice/EscuchaContinuaVoz.kt:56 (SpeechRecognizer.createSpeechRecognizer); además lo pide ui/screens/JarvisChatScreen.kt:238 y ui/screens/ClawLiveScreen.kt:162 -->
 
-    <!-- Cámara. No la usa la captura (esa va por intent a la app de cámara), la usa el control del LED con Camera2. -->
+    <!-- Cámara. La foto la abre el contrato de cámara del sistema (ActivityResult) en MainActivity;
+         el permiso lo usa el control del LED con Camera2, que es lo único que lo exige de verdad. -->
     <uses-permission android:name="android.permission.CAMERA" />
-    <!-- consumidor: engine/MobileActionEngine.kt:605 y :613 (CameraManager.getCameraCharacteristics + setTorchMode); comprobación en engine/CameraModule.kt:16 -->
+    <!-- consumidor: engine/MobileActionEngine.kt:644 (CameraManager.getCameraCharacteristics) y :649 (CameraManager.setTorchMode): la linterna -->
 
     <!-- Tipo del servicio en primer plano: exige FOREGROUND_SERVICE y, desde API 34, el tipo microphone. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -87,6 +88,11 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!-- Sin AccessibilityService a propósito: anunciar la última respuesta propia se hace con
+             View.announceForAccessibility (en android-35 el método vive en View, no en
+             AccessibilityService) y no pide permisos. Un servicio sólo serviría para leer o controlar
+             otras apps, que el alcance v1 excluye. Ver service/AnunciadorAccesibilidad.kt. -->
 
         <!-- Home Screen App Widget -->
         <receiver

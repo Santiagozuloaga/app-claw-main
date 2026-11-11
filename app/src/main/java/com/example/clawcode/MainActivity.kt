@@ -5,6 +5,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,9 +46,19 @@ enum class NavigationTab(val route: String, val title: String, val icon: ImageVe
 
 class MainActivity : ComponentActivity() {
     private val viewModel: ClawViewModel by viewModels()
+
+    // El contrato de cámara del sistema es la única vía que abre la app de cámara desde una app que
+    // declara CAMERA sin tenerla concedida: concede el permiso efímero para esa petición y devuelve
+    // la imagen. TakePicturePreview entrega la vista previa, no la foto completa del sensor.
+    private val lanzadorCaptura =
+        registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+            viewModel.recibirCapturaDeCamara(bitmap)
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        viewModel.mobileActionEngine.lanzadorCaptura = { lanzadorCaptura.launch(null) }
         setContent {
             val jarvisModfile by viewModel.jarvisModfile.collectAsStateWithLifecycle()
             val hardwareTelemetry by viewModel.hardwareTelemetry.collectAsStateWithLifecycle()
@@ -62,6 +73,13 @@ class MainActivity : ComponentActivity() {
                 MainAppScreen(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onDestroy() {
+        // El motor vive en el ViewModel y la pantalla no: si el lanzador se queda apuntando a esta
+        // Activity, filtrarla no la libera.
+        viewModel.mobileActionEngine.lanzadorCaptura = null
+        super.onDestroy()
     }
 }
 
@@ -97,6 +115,24 @@ fun MainAppScreen(viewModel: ClawViewModel) {
             com.example.clawcode.service.BusVoz.onComando = null
             com.example.clawcode.service.BusVoz.onEstado = null
         }
+    }
+
+    // Accesibilidad v1 (tarea #52): la última respuesta TERMINADA se anuncia por la propia ventana,
+    // con View.announceForAccessibility. Se decide aquí y no en el motor porque este effect es el que
+    // ve el estado de carga del turno: con el stream la burbuja existe desde el primer token y
+    // anunciarla la recitaría a medias. La regla vive en AnunciadorAccesibilidad, que sí se ejecuta
+    // en el arnés. Sin lector de pantalla activo esto no suena: nada de aquí afirma que se leyó.
+    val vistaAnclaje = androidx.compose.ui.platform.LocalView.current
+    val mensajesChat by viewModel.chatMessages.collectAsStateWithLifecycle()
+    val turnoEnCurso by viewModel.chatAwaitingRuntime.collectAsStateWithLifecycle()
+    var ultimoAnuncioId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(mensajesChat, turnoEnCurso) {
+        val anuncio = com.example.clawcode.service.AnunciadorAccesibilidad
+            .siguienteAnuncio(mensajesChat, turnoEnCurso, ultimoAnuncioId) ?: return@LaunchedEffect
+        // Se marca también el id aunque nadie escuche: si el usuario activa TalkBack más tarde, no
+        // debe recitar todas las respuestas anteriores de la sesión.
+        ultimoAnuncioId = anuncio.first
+        vistaAnclaje.announceForAccessibility(anuncio.second)
     }
 
     var currentTab by remember { mutableStateOf(initialTab) }
