@@ -31,8 +31,8 @@ fun main() {
         check("modelo por defecto de la app no existe en el servidor",
             engine.ollamaConfig.value.modelName == "qwen3.5:custom-claw",
             engine.ollamaConfig.value.modelName)
-        // El hostUrl por defecto de la app es 10.0.2.2 (alias del emulador Android),
-        // inalcanzable desde una JVM de escritorio: se apunta al mismo servidor en localhost.
+        // El hostUrl por defecto de la app es 127.0.0.1 (el runtime en el propio dispositivo,
+        // vía adb reverse en un teléfono real). Aquí se apunta al mismo servidor en localhost.
         engine.updateOllamaConfig(HOST, "qwen3.5:custom-claw", WEBHOOK, false)
 
         val tpsBefore = engine.hardwareTelemetry.value.tokensPerSecond
@@ -64,13 +64,13 @@ fun main() {
     }
 
     println()
-    println("=== E2E-1b: host de fábrica (10.0.2.2) inalcanzable -> descubrimiento del runtime local ===")
+    println("=== E2E-1b: config de fábrica -> el host local responde y el modelo se auto-resuelve ===")
     runBlocking {
-        // Configuración tal y como viene la app: host del emulador + modelo inexistente.
+        // Configuración tal y como viene la app: host de fábrica + modelo inexistente.
         val store = com.example.clawcode.core.storage.InMemoryOllamaConfigStore()
         val engine = ClawEngine(configStore = store)
         check("config de fábrica intacta antes de enviar",
-            engine.ollamaConfig.value.hostUrl == "http://10.0.2.2:11434" &&
+            engine.ollamaConfig.value.hostUrl == "http://127.0.0.1:11434" &&
                     engine.ollamaConfig.value.modelName == "qwen3.5:custom-claw",
             "${engine.ollamaConfig.value.hostUrl} | ${engine.ollamaConfig.value.modelName}")
 
@@ -79,27 +79,53 @@ fun main() {
         println("    ---- RESPUESTA SIN CONFIGURAR NADA ----")
         println("    $reply")
 
-        check("descubrimiento de host activado",
-            logsContaining(engine, "[HOST_AUTORESOLVED]").isNotEmpty(),
+        check("no hace falta descubrir host: el de fábrica ya es el del propio teléfono",
+            logsContaining(engine, "[HOST_AUTORESOLVED]").isEmpty(),
             logsContaining(engine, "[HOST_AUTORESOLVED]").firstOrNull()?.message?.take(180) ?: "ninguno")
+        check("auto-resolución de modelo activada (el modelo de fábrica no existe)",
+            logsContaining(engine, "[MODEL_AUTORESOLVED]").isNotEmpty(),
+            logsContaining(engine, "[MODEL_AUTORESOLVED]").firstOrNull()?.message?.take(180) ?: "ninguno")
         check("el chat responde con inferencia REAL usando la config de fábrica",
             reply.isNotBlank() && !reply.contains("Comprendido. He procesado tu solicitud"), "len=${reply.length}")
         check("inferencia REAL registrada",
             logsContaining(engine, "Inferencia REAL vía Ollama").isNotEmpty(),
             logsContaining(engine, "Inferencia REAL vía Ollama").firstOrNull()?.message?.take(190) ?: "ninguno")
-        check("host descubierto adoptado en la config",
+        check("el host de fábrica se conserva",
             engine.ollamaConfig.value.hostUrl == "http://127.0.0.1:11434",
             engine.ollamaConfig.value.hostUrl)
         check("modelo real adoptado en la config",
             engine.ollamaConfig.value.modelName == "qwen2.5:0.5b",
             engine.ollamaConfig.value.modelName)
-        check("descubrimiento persistido (no se repite en cada mensaje)",
-            store.load()?.hostUrl == "http://127.0.0.1:11434", "${store.load()?.hostUrl}")
+        check("config resuelta persistida (no se repite en cada mensaje)",
+            store.load()?.hostUrl == "http://127.0.0.1:11434" &&
+                    store.load()?.modelName == "qwen2.5:0.5b",
+            "${store.load()?.hostUrl} | ${store.load()?.modelName}")
 
         send(engine, "Di la palabra SEGUNDA y nada mas.")
-        check("el segundo mensaje ya no vuelve a descubrir",
-            logsContaining(engine, "[HOST_AUTORESOLVED]").size == 1,
-            "veces=${logsContaining(engine, "[HOST_AUTORESOLVED]").size}")
+        check("el segundo mensaje ya no vuelve a auto-resolver",
+            logsContaining(engine, "[MODEL_AUTORESOLVED]").size == 1,
+            "veces=${logsContaining(engine, "[MODEL_AUTORESOLVED]").size}")
+    }
+
+    println()
+    println("=== E2E-1b2: host que NO es el de fábrica -> no se reescribe, se avisa ===")
+    runBlocking {
+        // El alias del emulador ya no es el host de fábrica: si el usuario (o una configuración
+        // vieja) lo deja puesto, el motor NO lo cambia por su cuenta y explica por qué no responde.
+        val store = com.example.clawcode.core.storage.InMemoryOllamaConfigStore()
+        val engine = ClawEngine(configStore = store)
+        engine.updateOllamaConfig("http://10.0.2.2:11434", "qwen2.5:0.5b", WEBHOOK, false)
+
+        send(engine, "Di la palabra EMULADOR y nada mas.")
+        val reply = lastJarvis(engine)
+        check("el host que no es el de fábrica no se toca",
+            engine.ollamaConfig.value.hostUrl == "http://10.0.2.2:11434",
+            engine.ollamaConfig.value.hostUrl)
+        check("no se anuncia ningún descubrimiento de host",
+            logsContaining(engine, "[HOST_AUTORESOLVED]").isEmpty(), "ninguno")
+        check("el chat explica que ese host sólo existe en el emulador",
+            reply.contains("emulador") && reply.contains("127.0.0.1:11434"),
+            reply.lineSequence().lastOrNull { it.contains("emulador") }?.take(150).orEmpty())
     }
 
     println()

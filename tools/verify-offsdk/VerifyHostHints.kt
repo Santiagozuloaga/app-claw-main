@@ -89,15 +89,16 @@ fun main() {
         "...${rLan.takeLast(220).replace("\n", " | ")}")
 
     println()
-    println("=== HH-4: host de fábrica -> el descubrimiento rescata el chat, no la reserva ===")
-    // Con 10.0.2.2 el motor sondea 127.0.0.1 y lo adopta, así que aquí NO se espera el aviso del
-    // emulador: se espera inferencia real. El aviso sólo aparece en un dispositivo físico donde
-    // tampoco haya runtime local, y se comprueba a nivel de fuente en el check siguiente.
+    println("=== HH-4: el alias del emulador ya no es el host de fábrica -> no se reescribe ===")
+    // El host de fábrica pasó a ser 127.0.0.1 (el runtime del propio teléfono). 10.0.2.2 es hoy
+    // un host más, escrito por el usuario: el motor lo respeta y explica por qué no responde,
+    // en vez de adoptarlo por su cuenta como antes.
     val (eF, rF) = chatWith("http://10.0.2.2:11434", "Responde solo con la palabra OCHO.")
-    check("el host de fábrica acaba en inferencia real", !rF.contains(FALLBACK_MARK),
-        sample(rF))
-    check("y adopta el runtime local alcanzable",
-        eF.ollamaConfig.value.hostUrl == "http://127.0.0.1:11434", eF.ollamaConfig.value.hostUrl)
+    check("el alias del emulador no se reescribe por la espalda",
+        eF.ollamaConfig.value.hostUrl == "http://10.0.2.2:11434", eF.ollamaConfig.value.hostUrl)
+    check("y el chat avisa de que sólo existe en el emulador, con el remedio",
+        rF.contains("sólo es alcanzable desde el emulador") && rF.contains("127.0.0.1:11434"),
+        rF.lineSequence().lastOrNull { it.contains("emulador") }?.take(150).orEmpty())
     val engineSrc = java.io.File(
         "../../app/src/main/java/com/example/clawcode/engine/ClawEngine.kt"
     ).takeIf { it.isFile }?.readText()
@@ -107,6 +108,10 @@ fun main() {
     check("la rama del emulador sigue existiendo para el dispositivo físico",
         engineSrc.contains("sólo es alcanzable desde el emulador") &&
                 engineSrc.contains("fun runtimeConnectionHint"), "rama presente")
+    check("el host de fábrica de la app es el loopback, no el emulador",
+        com.example.clawcode.core.storage.InMemoryOllamaConfigStore().let {
+            com.example.clawcode.engine.ClawEngine(configStore = it).ollamaConfig.value.hostUrl
+        } == "http://127.0.0.1:11434", "127.0.0.1")
 
     println()
     println("=== HH-5: loopback con el puerto equivocado -> sin ruido, sólo el error ===")

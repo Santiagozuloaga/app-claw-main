@@ -43,7 +43,7 @@ fun main() {
 
         val engine = ClawEngine(configStore = store)
         check("el motor arranca con los valores por defecto",
-            engine.ollamaConfig.value.hostUrl == "http://10.0.2.2:11434" &&
+            engine.ollamaConfig.value.hostUrl == "http://127.0.0.1:11434" &&
                     engine.ollamaConfig.value.modelName == "qwen3.5:custom-claw",
             "${engine.ollamaConfig.value.hostUrl} | ${engine.ollamaConfig.value.modelName}")
     }
@@ -78,7 +78,7 @@ fun main() {
     println("=== PERS-3: reinicio simulado -> el chat hace inferencia REAL sin reconfigurar nada ===")
     run {
         val engine = engineAfterRestart()
-        check("el motor reiniciado NO vuelve a 10.0.2.2",
+        check("el motor reiniciado NO vuelve al host del emulador",
             engine.ollamaConfig.value.hostUrl == HOST, engine.ollamaConfig.value.hostUrl)
         check("el motor reiniciado NO vuelve al modelo inexistente",
             engine.ollamaConfig.value.modelName == "qwen2.5:0.5b", engine.ollamaConfig.value.modelName)
@@ -128,7 +128,7 @@ fun main() {
     run {
         val engine = ClawEngine()
         check("motor por defecto con valores de fábrica",
-            engine.ollamaConfig.value.hostUrl == "http://10.0.2.2:11434",
+            engine.ollamaConfig.value.hostUrl == "http://127.0.0.1:11434",
             engine.ollamaConfig.value.hostUrl)
         val memStore = InMemoryOllamaConfigStore()
         memStore.save(OllamaConfig(HOST, "qwen2.5:0.5b", WEBHOOK, false))
