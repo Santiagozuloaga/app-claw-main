@@ -2,6 +2,7 @@ package verify
 
 import android.content.Context
 import com.example.clawcode.core.storage.InMemoryOllamaConfigStore
+import com.example.clawcode.data.model.Priority
 import com.example.clawcode.data.model.TaskStatus
 import com.example.clawcode.engine.ClawEngine
 import com.example.clawcode.engine.MobileActionEngine
@@ -293,6 +294,51 @@ fun main() = runBlocking {
                 engine6.memories.value.first().value.startsWith("Fallido ") &&
                 engine6.memories.value.first().value.contains("runtime no respondió"),
         engine6.memories.value.first().value.take(180))
+
+    println()
+    println("=== AL-7: el botón «Ejecutar» de una tarea ejecuta de verdad ===")
+    val proveedorTarea = ProveedorEnProceso()
+    val motorTarea = engineConProveedor(proveedorTarea)
+    motorTarea.addTask("EXECUTA:linterna", "tarea de prueba", "JARVIS", Priority.HIGH)
+    val idTarea = motorTarea.tasks.value.first().id
+    val ejecutado = motorTarea.runTask(idTarea, MobileActionEngine(Context()))
+    val tareaEjecutada = motorTarea.tasks.value.first { it.id == idTarea }
+    check("ejecutar una tarea devuelve true y no crea una segunda",
+        ejecutado && motorTarea.tasks.value.count { it.id == idTarea } == 1,
+        "ejecutado=$ejecutado tareas=${motorTarea.tasks.value.size}")
+    check("la tarea queda COMPLETED con progreso 1.0 cuando la acción y el modelo responden",
+        tareaEjecutada.status == TaskStatus.COMPLETED && tareaEjecutada.progress == 1.0f,
+        "estado=${tareaEjecutada.status} progreso=${tareaEjecutada.progress}")
+    check("el registro dice que empezó y que la acción se ejecutó",
+        tareaEjecutada.logs.any { it.contains("[TASK_STARTED]") } &&
+                tareaEjecutada.logs.any { it.contains("[MOBILE_ACTION_EXECUTED]") },
+        tareaEjecutada.logs.first().take(120))
+    check("la respuesta del modelo queda en la tarea",
+        tareaEjecutada.logs.any { it.contains("Análisis del modelo") },
+        tareaEjecutada.logs.last().take(140))
+
+    println()
+    println("=== AL-8: ejecutar una tarea que no existe no inventa nada ===")
+    val inexistente = motorTarea.runTask("task-inexistente", MobileActionEngine(Context()))
+    check("devuelve false", !inexistente, "resultado=$inexistente")
+    check("y lo dice en consola en vez de fingir una ejecución",
+        motorTarea.consoleLogs.value.any { it.message.contains("[NO EXISTE]") },
+        motorTarea.consoleLogs.value.last { it.sender == "TASK_EXECUTOR" }.message.take(140))
+
+    println()
+    println("=== AL-9: sin motor de acciones la acción no se inventa ===")
+    val motorSinAcciones = engineConProveedor(ProveedorEnProceso())
+    motorSinAcciones.addTask("EXECUTA:linterna", "tarea sin motor", "JARVIS", Priority.HIGH)
+    val idSinAcciones = motorSinAcciones.tasks.value.first().id
+    motorSinAcciones.runTask(idSinAcciones, null)
+    val tareaSinAcciones = motorSinAcciones.tasks.value.first { it.id == idSinAcciones }
+    check("sin motor de acciones la acción falla y la tarea queda ERROR",
+        tareaSinAcciones.status == TaskStatus.ERROR && tareaSinAcciones.progress == 0.5f,
+        "estado=${tareaSinAcciones.status} progreso=${tareaSinAcciones.progress}")
+    check("y el registro lo declara como fallo, no como ejecución",
+        tareaSinAcciones.logs.any { it.contains("[MOBILE_ACTION_FAILED]") } &&
+                tareaSinAcciones.logs.none { it.contains("[MOBILE_ACTION_EXECUTED]") },
+        tareaSinAcciones.logs.first().take(140))
 
     fake.stop(); fake2.stop(); scope.cancel()
 

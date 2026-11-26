@@ -36,11 +36,12 @@ BUILD SUCCESSFUL
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
-APK del 2026-11-26 (ronda posterior): **29.866.133 bytes**;
-SHA-256 `f07f7de3f170d4708791787a301c30a241cbef7e632386036aea3fd58b4e4f05`
-(`BUILD SUCCESSFUL in 2m 53s`, con los cambios del motor, del puente Qwen y de `ModelManagerScreen`).
-APK de la ronda anterior: 29.290.400 bytes, SHA-256
-`12f44df9c4fd394d87e2e8333c696d27560637262d122649d427287e6c517b17`.
+APK del 2026-11-26 (ronda final, incluye motor, puente Qwen, `ModelManagerScreen` y el ejecutor de
+tareas): **29.868.579 bytes**;
+SHA-256 `197095f8f139d161d265e340210949f870d4ae63f46b1e9ac7f34c60711c324e`
+(`BUILD SUCCESSFUL in 3m 23s`).
+APK intermedios de la misma ronda: 29.866.133 bytes (`f07f7de3…`, antes del ejecutor) y
+29.290.400 bytes (`12f44df9…`, ronda anterior).
 
 ## Verificación off-SDK
 

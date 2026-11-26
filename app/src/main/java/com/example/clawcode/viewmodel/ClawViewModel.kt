@@ -417,10 +417,14 @@ class ClawViewModel(application: Application) : AndroidViewModel(application) {
         engine.addTask(title, description, agentName, priority)
     }
 
+    /** Lanza el ejecutor real de la tarea: acción del SO (si la hay) y turno de inferencia. */
     fun runTask(taskId: String) {
-        engine.runTask(taskId)
+        viewModelScope.launch {
+            engine.runTask(taskId, mobileActionEngine)
+        }
     }
 
+    /** Marca manual: no ejecuta nada y no guarda artefactos. El motor lo declara así. */
     fun completeTask(taskId: String) {
         engine.completeTask(taskId)
     }

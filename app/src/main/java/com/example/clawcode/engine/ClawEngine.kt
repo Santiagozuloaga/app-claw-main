@@ -1458,8 +1458,22 @@ class ClawEngine(
         _tasks.update { listOf(newTask) + it }
         recalculateStats()
 
-        val (actionName, params) = mobileActionEngine.parseNaturalLanguageToFunctionCall(prompt)
-        val (success, resultMsg) = mobileActionEngine.executeActionIntent(actionName, params)
+        ejecutarTarea(taskId, prompt, mobileActionEngine)
+    }
+
+    /**
+     * Cuerpo común del bucle: ejecuta la acción del sistema operativo (si la hay) y consulta al
+     * modelo. El estado final depende de lo que ocurrió de verdad, no de una plantilla.
+     */
+    private suspend fun ejecutarTarea(
+        taskId: String,
+        prompt: String,
+        mobileActionEngine: MobileActionEngine?
+    ) {
+        val (actionName, params) = mobileActionEngine?.parseNaturalLanguageToFunctionCall(prompt)
+            ?: Pair("", emptyMap<String, String>())
+        val (success, resultMsg) = mobileActionEngine?.executeActionIntent(actionName, params)
+            ?: Pair(false, "Sin motor de acciones en esta ruta: no se interpretó ninguna intención del SO.")
         val time2 = horaLocal()
 
         val actionLog = if (success) {
@@ -1567,27 +1581,42 @@ class ClawEngine(
             priority = priority,
             progress = 0f,
             createdAt = horaLocal(),
-            logs = listOf("[INIT] Tarea encolada. No hay pipeline que la procese sola: para que " +
-                "haga algo hay que lanzarla con runAsyncAgentTaskLoop.")
+            logs = listOf("[INIT] Tarea encolada. Ningún proceso la recoge solo: se ejecuta con " +
+                "«Ejecutar» en la pantalla de tareas.")
         )
         _tasks.update { listOf(newTask) + it }
         recalculateStats()
     }
 
-    fun runTask(taskId: String) {
+    /**
+     * Ejecuta una tarea que ya existe. Antes este botón no ejecutaba nada y lo declaraba con un
+     * log; ahora hay un ejecutor real: la acción del SO (si el motor está disponible) y el turno
+     * de inferencia contra el proveedor configurado.
+     */
+    suspend fun runTask(taskId: String, mobileActionEngine: MobileActionEngine?): Boolean {
+        val tarea = _tasks.value.firstOrNull { it.id == taskId }
+        if (tarea == null) {
+            appendConsoleLog("TASK_EXECUTOR", "[NO EXISTE] No hay ninguna tarea con el id '$taskId'.")
+            return false
+        }
+        if (tarea.status == TaskStatus.RUNNING) {
+            appendConsoleLog("TASK_EXECUTOR", "[EN CURSO] La tarea '$taskId' ya se está ejecutando.")
+            return false
+        }
         _tasks.update { list ->
-            list.map { task ->
-                if (task.id == taskId) {
-                    // No hay subagente ni ejecutor detras: poner RUNNING y un 25% de progreso
-                    // inventaba una ejecución. La tarea real se lanza con runAsyncAgentTaskLoop.
-                    task.copy(
-                        logs = task.logs + "[SIN EJECUTOR] runTask no lanza nada por sí solo: esta tarea " +
-                            "no tiene un ejecutor cableado, así que su estado y su progreso no cambian."
+            list.map {
+                if (it.id == taskId) {
+                    it.copy(
+                        status = TaskStatus.RUNNING,
+                        progress = 0.1f,
+                        logs = it.logs + "[${horaLocal()}][TASK_STARTED] Ejecutando '${it.title}'."
                     )
-                } else task
+                } else it
             }
         }
         recalculateStats()
+        ejecutarTarea(taskId, tarea.title, mobileActionEngine)
+        return true
     }
 
     fun completeTask(taskId: String) {

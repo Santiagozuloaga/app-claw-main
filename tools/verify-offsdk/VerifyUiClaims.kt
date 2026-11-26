@@ -373,6 +373,19 @@ fun main() {
         "conteo declarado como estimación")
 
     println()
+    println("=== UI-11: las tareas tienen un ejecutor real y su marca manual lo dice ===")
+    val tasksScreen = source("ui/screens/TasksScreen.kt")
+    check("UI-11a la tarjeta ofrece «Ejecutar» y llama al ejecutor del motor",
+        tasksScreen.contains("\"Ejecutar\"") && tasksScreen.contains("viewModel.runTask(task.id)"),
+        "botón conectado a runTask")
+    check("UI-11b la marca manual se rotula como manual, no como resultado",
+        tasksScreen.contains("Marcar completada a mano") && tasksScreen.contains("viewModel.completeTask(task.id)"),
+        "rótulo explícito")
+    check("UI-11c el motor ya no declara que no hay ejecutor",
+        !motor.contains("[SIN EJECUTOR]") && motor.contains("suspend fun runTask(taskId"),
+        "ejecutor cableado en el motor")
+
+    println()
     if (failures == 0) {
         println("RESULTADO UI-CAPACIDADES: 0 FAIL")
     } else {
