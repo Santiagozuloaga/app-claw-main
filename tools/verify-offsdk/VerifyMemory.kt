@@ -192,6 +192,26 @@ fun main() {
     }
 
     println()
+    println("=== MC: un resumen que no ahorra tokens se rechaza ===")
+    run {
+        val proveedor = ProveedorFalso(respuesta = "RESUMEN UNIFICADO MUCHO MÁS LARGO")
+        val engine = motor(proveedor)
+        engine.hidratarMemoria(listOf(item("a", "nota-a", "uno"), item("b", "nota-b", "dos")))
+        val idsAntes = engine.memories.value.map { it.id }
+        val tokensAntes = engine.stats.value.totalMemoryTokens
+        runBlocking { engine.compactMemory() }
+        check("MC-18 un resumen más largo conserva las originales",
+            engine.memories.value.map { it.id } == idsAntes &&
+                    engine.memories.value.none { it.isCompacted },
+            "ids=${engine.memories.value.map { it.id }}")
+        check("MC-19 el conteo no baja ni se anuncia un ahorro inexistente",
+            engine.stats.value.totalMemoryTokens == tokensAntes &&
+                    consola(engine, "[RECHAZADO]").contains("$tokensAntes ->") &&
+                    consola(engine, "[HECHO]").isEmpty(),
+            "tokens=$tokensAntes consola=${consola(engine, "MEMORY_COMPACT").take(180)}")
+    }
+
+    println()
     if (failures == 0) println("RESULTADO MEMORIA: 0 FAIL")
     else println("RESULTADO MEMORIA: $failures FAIL")
     if (failures != 0) kotlin.system.exitProcess(1)

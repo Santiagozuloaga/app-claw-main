@@ -96,8 +96,8 @@ fun main() {
         logsPrompt.contains("linea-unica-ZQX-4417"), "prompt len=${logsPrompt.length}")
     check("la memoria recibe las entradas REALES",
         memPrompt.contains("clave-ZQX") && memPrompt.contains("valor-secreto-ZQX-9931"), "incluida")
-    check("la memoria usa el recuento real de tokens, no el 14250 de fábrica",
-        memPrompt.contains("Tokens reales (suma de tokenCount): $realTokens") &&
+    check("la memoria usa el recuento de tokens estimado, no el 14250 de fábrica",
+        memPrompt.contains("Tokens estimados (≈ caracteres ÷ 4, no tokens medidos): $realTokens") &&
                 !memPrompt.contains("14250"), "tokens=$realTokens")
     check("el análisis recibe el runtime real y prohíbe inventar una auditoría",
         codePrompt.contains(fake.baseUrl) && codePrompt.contains("no se ha ejecutado ningún análisis estático"),

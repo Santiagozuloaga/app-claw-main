@@ -343,5 +343,40 @@ fun main() {
         "ficheros=$ficherosLeidos inventados=${hashesInventados.take(3)}")
 
     println()
-    println(if (failures == 0) "RESULTADO UI-CAPACIDADES: 0 FAIL" else "RESULTADO UI-CAPACIDADES: $failures FAIL")
+    println("=== UI-10: la pantalla de modelos no presenta preferencias como runtime en uso ===")
+    val modelManager = source("ui/screens/ModelManagerScreen.kt")
+    val mentirasDeRotulo = listOf(
+        "\"EN USO\"",
+        "\"Activar Modelo\"",
+        "\"Cargando Tensores",
+        "\"Modelo Listo",
+        "\"Descargar Memoria\"",
+        "\"MODELO ACTIVO ACTUALMENTE\"",
+        "\"Ajustes de inferencia GGUF guardados\"",
+        "\"Guardar Parámetros GGUF\""
+    )
+    val rotulosViejos = mentirasDeRotulo.filter { modelManager.contains(it) }
+    check("UI-10a ningún rótulo presenta la preferencia GGUF como runtime activo",
+        rotulosViejos.isEmpty(),
+        if (rotulosViejos.isEmpty()) "cero rótulos falsos" else rotulosViejos.joinToString(" | "))
+    check("UI-10b el modelo se presenta como preferencia guardada y el puente como verificación HTTP",
+        modelManager.contains("PREFERENCIA GGUF GUARDADA") &&
+            modelManager.contains("Guardar Preferencia") &&
+            modelManager.contains("Puente de verificación e inferencia HTTP") &&
+            modelManager.contains("Descargar del runtime"),
+        "preferencia + verificación + descarga real")
+    check("UI-10c el error de integridad de la descarga se pinta en la tarjeta",
+        modelManager.contains("progress?.errorMessage") && modelManager.contains("avisoIntegridad"),
+        "el aviso SHA-256 llega a la tarjeta")
+    check("UI-10d los tokens de memoria se rotulan como estimados, no como reales",
+        motor.contains("Tokens estimados") && !motor.contains("Tokens reales"),
+        "conteo declarado como estimación")
+
+    println()
+    if (failures == 0) {
+        println("RESULTADO UI-CAPACIDADES: 0 FAIL")
+    } else {
+        println("RESULTADO UI-CAPACIDADES: $failures FAIL")
+        kotlin.system.exitProcess(1)
+    }
 }

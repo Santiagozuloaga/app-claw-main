@@ -47,3 +47,27 @@ Verificado con ejecución en `tools/verify-offsdk` (**18 arneses, 478 PASS / 0 F
 - **Fase 5/7 (config y recursos):** el único punto donde quedaba una contradicción de configuración era
   `useOnDeviceLiteRTFallback = true` de fábrica frente a una app sin runtime en proceso; puesto a `false`
   (el ajuste manual sigue existiendo). Y la descarga de modelos no liberaba su `HttpURLConnection`.
+
+## Actualización del 2026-11-26 (reconciliación del inventario)
+
+Lo anterior sigue siendo válido como foto del 2026-10-11. Estos puntos **han cambiado** y están
+verificados hoy (2026-11-26):
+
+- **Estado de compilación: VERIFICADO.** Ya no falta nada del toolchain: hay `gradlew` y
+  `gradle/wrapper/gradle-wrapper.properties` versionados, JDK 17 y Android SDK 35 instalados y
+  `:app:assembleDebug` compilado con éxito. El APK de la ronda anterior pesaba 29.290.400 bytes
+  (SHA-256 `12f44df9c4fd394d87e2e8333c696d27560637262d122649d427287e6c517b17`).
+- **Ya no se puede decir «17 verificaciones»**: `tools/verify-offsdk/` tiene **39** ficheros de
+  arnés. El recuento de aserciones de la ronda completa está en `docs/BITACORA_2026-11-11.md`.
+- **La base de datos ya existe**: `core/memory/` usa Room (`MemoryDatabase`, `MemoryEntity`,
+  `RoomMemoryStore`); el inventario antiguo decía «sin base de datos».
+- **Permisos**: `MANAGE_EXTERNAL_STORAGE` se eliminó del manifiesto (tarea #48); lo que queda está
+  auditado por `VerifyPermisos`, que exige un consumidor real para cada permiso declarado.
+- **Motor**: `ClawEngine` ya no depende de la clase `OllamaClient`; usa el puerto
+  `ProveedorInferencia` con tres backends (`ollama`, `openai-compatible`, `sage`). El chat aplica
+  un presupuesto de contexto y recorta historial, entrada y reserva de generación.
+- **Puente Qwen**: `QwenModelBridgeService` usa el mismo puerto, distingue peso en disco de RAM
+  cargada (`sizeMb` + `sizeOrigin`) y **descarga de verdad** el modelo con
+  `POST /api/generate` y `keep_alive:0`; antes sólo olvidaba un estado local.
+- **Documentación**: `docs/MAPA.md` se regeneró contra el árbol actual (63 ficheros `.kt` en
+  `app/src/main`).

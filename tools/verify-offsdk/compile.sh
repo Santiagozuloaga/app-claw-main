@@ -85,6 +85,7 @@ SRC=(
   "$V/VerifyHostHints.kt"
   "$V/VerifyDiagCommands.kt"
   "$V/VerifyChatLoading.kt"
+  "$V/VerifyContextBudget.kt"
   "$V/VerifyAsyncLoop.kt"
   "$V/VerifyActionResult.kt"
   # Arnés de la captura de cámara real (tarea #58): ejecuta ClawViewModel.recibirCapturaDeCamara

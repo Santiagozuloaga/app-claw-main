@@ -519,7 +519,10 @@ class ClawEngine(
             }
 
             return "${groundingContextPrefix}$mcpExplanation" +
-                    (if (attachedFileName != null) "\nHe analizado el archivo '$attachedFileName'." else "") +
+                    (if (attachedFileName != null) {
+                        "\n📎 Sólo se recibió el NOMBRE de '$attachedFileName': el runtime no respondió " +
+                                "y esta build no abre ni analiza el contenido del archivo."
+                    } else "") +
                     groundingExtra
         }
 
@@ -768,12 +771,11 @@ class ClawEngine(
         val config = _ollamaConfig.value
         val modfile = _jarvisModfile.value
 
-        val history = priorMessages
+        val historialBase = priorMessages
             .filter { it.sender == "USER" || it.sender == "JARVIS" }
             // La burbuja de saludo es interfaz: nombra modelo y host, y si viajara en el historial
             // el modelo recibiría como conversación algo que nunca dijo nadie.
             .filterNot { it.id == "c-1" }
-            .takeLast(HISTORY_MESSAGES_FOR_CONTEXT)
             .map {
                 OllamaChatMessage(
                     role = if (it.sender == "USER") "user" else "assistant",
@@ -781,23 +783,70 @@ class ClawEngine(
                 )
             }
 
-        val promptForModel = if (attachedFileName != null) {
+        val promptSolicitado = if (attachedFileName != null) {
             "$userText\n\n[Archivo adjunto proporcionado por el usuario: $attachedFileName]"
         } else {
             userText
+        }
+
+        val presupuestoDeContexto = _hardwareTelemetry.value.totalContextTokens
+            .takeIf { it > 0 } ?: FALLBACK_CONTEXT_TOKENS
+        val reservaDeFormato = minOf(CONTEXT_SAFETY_TOKENS, maxOf(32, presupuestoDeContexto / 16))
+        var turnosDeHistorial = historialBase.takeLast(HISTORY_MESSAGES_FOR_CONTEXT)
+        var costeDelHistorial = turnosDeHistorial.sumOf { tokensDeChatMessage(it) }
+        while (turnosDeHistorial.isNotEmpty() &&
+            costeDelContexto(modfile.systemPrompt, promptSolicitado, costeDelHistorial, MAX_GENERATED_TOKENS, reservaDeFormato) > presupuestoDeContexto
+        ) {
+            turnosDeHistorial = turnosDeHistorial.drop(1)
+            costeDelHistorial = turnosDeHistorial.sumOf { tokensDeChatMessage(it) }
+        }
+
+        val espacioRestante = presupuestoDeContexto -
+                tokensEstimados(modfile.systemPrompt) - reservaDeFormato - costeDelHistorial -
+                tokensEstimados(promptSolicitado)
+        val tokensDeGeneracion = when {
+            espacioRestante >= MAX_GENERATED_TOKENS -> MAX_GENERATED_TOKENS
+            espacioRestante >= MIN_GENERATED_TOKENS -> espacioRestante
+            else -> MIN_GENERATED_TOKENS
+        }
+        val espacioParaLaEntrada = presupuestoDeContexto -
+                tokensEstimados(modfile.systemPrompt) - reservaDeFormato - costeDelHistorial - tokensDeGeneracion
+        val promptParaEnviar = if (espacioParaLaEntrada < tokensEstimados(promptSolicitado)) {
+            promptSolicitado.take((espacioParaLaEntrada * 4).coerceAtLeast(0))
+        } else {
+            promptSolicitado
+        }
+        val espacioParaElSistema = presupuestoDeContexto - reservaDeFormato - costeDelHistorial -
+                tokensEstimados(promptParaEnviar) - tokensDeGeneracion
+        val systemPromptParaEnviar = if (espacioParaElSistema < tokensEstimados(modfile.systemPrompt)) {
+            modfile.systemPrompt.take((espacioParaElSistema * 4).coerceAtLeast(0))
+        } else {
+            modfile.systemPrompt
+        }
+        val turnosDescartados = historialBase.takeLast(HISTORY_MESSAGES_FOR_CONTEXT).size - turnosDeHistorial.size
+        if (turnosDescartados > 0 || promptParaEnviar != promptSolicitado || systemPromptParaEnviar != modfile.systemPrompt ||
+            tokensDeGeneracion != MAX_GENERATED_TOKENS) {
+            appendConsoleLog(
+                "CHAT_CONTEXT",
+                "[RECORTADO] Presupuesto estimado: $presupuestoDeContexto tokens | historial recortado en " +
+                        "$turnosDescartados turno(s) | entrada ${promptParaEnviar.length}/${promptSolicitado.length} caracteres | " +
+                        "system ${systemPromptParaEnviar.length}/${modfile.systemPrompt.length} caracteres | " +
+                        "generación $tokensDeGeneracion. La cuenta es estimada (≈4 caracteres/token), no un tokenizador del modelo."
+            )
         }
 
         val buildRequest: (String, String) -> OllamaChatRequest = { hostUrl, model ->
             OllamaChatRequest(
                 hostUrl = hostUrl,
                 model = model,
-                systemPrompt = modfile.systemPrompt,
-                history = history,
-                userText = promptForModel,
+                systemPrompt = systemPromptParaEnviar,
+                history = turnosDeHistorial,
+                userText = promptParaEnviar,
                 temperature = modfile.temperature,
                 topP = modfile.topP,
                 stopTokens = modfile.stopTokens,
-                maxTokens = MAX_GENERATED_TOKENS
+                maxTokens = tokensDeGeneracion,
+                contextTokens = presupuestoDeContexto
             )
         }
 
@@ -983,7 +1032,7 @@ class ClawEngine(
                 appendConsoleLog(
                     "MODEL_INFERENCE",
                     "[MODEL_RESPONSE_GENERATED] $turnLabel '$actionLabel' -> inferencia REAL vía " +
-                            "Ollama ${_ollamaConfig.value.hostUrl} | modelo='${reply.model}' | " +
+                            "${cerebroActivo().nombre} ${_ollamaConfig.value.hostUrl} | modelo='${reply.model}' | " +
                             "${"%.2f".format(reply.tokensPerSecond)} t/s | latencia=${reply.latencyMs}ms"
                 )
                 reply.text to true
@@ -1224,16 +1273,16 @@ class ClawEngine(
     suspend fun executeQuickActionCheckMemory() {
         val time = horaLocal()
         val memories = _memories.value
-        val realTokens = memories.sumOf { it.tokenCount }
+        val tokensEstimadosMemoria = memories.sumOf { it.tokenCount }
         val compacted = memories.count { it.isCompacted }
         val byCategory = memories.groupingBy { it.category }.eachCount()
             .entries.joinToString(", ") { "${it.key}=${it.value}" }
         val memorySnapshot = "Memorias almacenadas: ${memories.size}\n" +
-                "Tokens reales (suma de tokenCount): $realTokens\n" +
+                "Tokens estimados (≈ caracteres ÷ 4, no tokens medidos): $tokensEstimadosMemoria\n" +
                 "Entradas compactadas: $compacted de ${memories.size}\n" +
                 "Por categoría: ${byCategory.ifBlank { "ninguna" }}\n" +
                 "Contenido:\n" + memories.take(QUICK_ACTION_MEMORY_SAMPLE)
-            .joinToString("\n") { " - [${it.category}] ${it.key}: ${it.value.take(160)} (${it.tokenCount} tokens)" }
+            .joinToString("\n") { " - [${it.category}] ${it.key}: ${it.value.take(160)} (≈${it.tokenCount} tokens)" }
 
         val qaBubbleId = UUID.randomUUID().toString()
         val (memText, succeeded) = askModelStreamingInto(bubbleId = qaBubbleId,
@@ -1254,7 +1303,7 @@ class ClawEngine(
             priority = Priority.MEDIUM,
             succeeded = succeeded,
             taskLogs = listOf(
-                "[$time] Verificando ${memories.size} elementos reales de memoria ($realTokens tokens)...",
+                "[$time] Verificando ${memories.size} elementos reales de memoria (≈$tokensEstimadosMemoria tokens estimados)...",
                 if (succeeded) "[$time] Informe generado por '${_ollamaConfig.value.modelName}'."
                 else "[$time] El runtime local no respondió; se publicó el inventario real."
             )
@@ -1413,29 +1462,36 @@ class ClawEngine(
         val (success, resultMsg) = mobileActionEngine.executeActionIntent(actionName, params)
         val time2 = horaLocal()
 
-        // El progreso sólo avanza cuando hay un paso realmente completado; antes lo hacían
-        // dos delay() sin correspondencia con ningún trabajo.
+        val actionLog = if (success) {
+            "[$time2][MOBILE_ACTION_EXECUTED] Acción '$actionName' ejecutada de forma asíncrona: $resultMsg"
+        } else {
+            "[$time2][MOBILE_ACTION_FAILED] Acción '$actionName' NO ejecutada. Motivo: $resultMsg"
+        }
         _tasks.update { list ->
             list.map {
                 if (it.id == taskId) {
-                    it.copy(
-                        progress = 0.5f,
-                        logs = it.logs +
-                                "[$time2][MOBILE_ACTION_EXECUTED] Acción '$actionName' invocada de forma asíncrona " +
-                                "(resultado del sistema: $resultMsg)."
-                    )
+                    it.copy(progress = 0.5f, logs = it.logs + actionLog)
                 } else it
             }
         }
 
-        // El modelo local de verdad participa en el turno: se le entrega la intención y el
-        // resultado medido de la acción, y se publica lo que responde.
-        val modelPrompt = "Tarea asíncrona del agente: \"$prompt\".\n" +
-                "Acción ejecutada en el dispositivo: $actionName con argumentos $params.\n" +
-                "Resultado devuelto por el sistema: $resultMsg.\n" +
+        val actionContext = if (success) {
+            "Acción ejecutada en el dispositivo: $actionName con argumentos $params.\n" +
+                    "Resultado devuelto por el sistema: $resultMsg."
+        } else {
+            "Acción del sistema intentada y FALLIDA: $actionName con argumentos $params.\n" +
+                    "Motivo devuelto por el sistema: $resultMsg.\n" +
+                    "No afirmes que se ejecutó ni inventes su resultado."
+        }
+        val modelPrompt = "Tarea asíncrona del agente: \"$prompt\".\n$actionContext\n" +
                 "Resume en dos líneas qué se hizo y qué queda pendiente. No inventes pasos."
-        val measuredFallback = "Acción '$actionName' ejecutada en el sistema: $resultMsg. " +
-                "Ningún modelo revisó la tarea porque el runtime local no respondió."
+        val measuredFallback = if (success) {
+            "Acción '$actionName' ejecutada en el sistema: $resultMsg. " +
+                    "Ningún modelo revisó la tarea porque el runtime local no respondió."
+        } else {
+            "Acción '$actionName' NO ejecutada. Motivo: $resultMsg. " +
+                    "Ningún modelo revisó la tarea porque el runtime local no respondió."
+        }
         val (modelText, modelAnswered) = askModelWithRealContext(
             actionLabel = "Bucle asíncrono",
             prompt = modelPrompt,
@@ -1443,43 +1499,61 @@ class ClawEngine(
             turnLabel = "Bucle asíncrono"
         )
         val time3 = horaLocal()
-
+        val finalStatus = if (success) TaskStatus.COMPLETED else TaskStatus.ERROR
+        val finalProgress = when {
+            success -> 1.0f
+            modelAnswered -> 0.5f
+            else -> 0.0f
+        }
+        val resultLog = when {
+            success && modelAnswered ->
+                "[$time3][ASYNC_DONE] Acción completada e inferencia REAL del modelo añadida al resultado."
+            success ->
+                "[$time3][ASYNC_NO_MODEL] Acción completada. Ningún modelo la revisó porque el runtime no respondió."
+            modelAnswered ->
+                "[$time3][ASYNC_ERROR] La acción falló. El modelo aportó análisis, pero no cambia el resultado del sistema."
+            else ->
+                "[$time3][ASYNC_ERROR] La acción falló y el runtime no respondió; no hay análisis de IA."
+        }
         _tasks.update { list ->
             list.map {
                 if (it.id == taskId) {
                     it.copy(
-                        status = TaskStatus.COMPLETED,
-                        progress = 1.0f,
-                        logs = it.logs +
-                                (if (modelAnswered) {
-                                    "[$time3][ASYNC_DONE] Inferencia REAL del modelo consultada y añadida al resultado."
-                                } else {
-                                    "[$time3][ASYNC_NO_MODEL] Sin aportación del modelo: el runtime local no respondió."
-                                }) +
-                                "[$time3][ASYNC_RESULT] $modelText"
+                        status = finalStatus,
+                        progress = finalProgress,
+                        logs = it.logs + resultLog + "[$time3][ASYNC_RESULT] $modelText"
                     )
                 } else it
             }
         }
 
-        // Log to console
+        val runtimeLabel = "${nombreProveedorActivo()} ${_ollamaConfig.value.hostUrl} " +
+                "(modelo '${_ollamaConfig.value.modelName}')"
         val consoleLog = ConsoleLog(
             id = UUID.randomUUID().toString(),
             timestamp = time3,
             sender = "JARVIS_ASYNC_WORKER",
             message = if (modelAnswered) {
-                "[ASYNC_AGENT_TURN] Tarea asíncrona: acción '$actionName' + inferencia REAL vía " +
-                        "Ollama ${_ollamaConfig.value.hostUrl} (modelo '${_ollamaConfig.value.modelName}'): " +
+                "[ASYNC_AGENT_TURN] Tarea asíncrona: acción '$actionName' " +
+                        "${if (success) "completada" else "fallida"} + inferencia REAL vía $runtimeLabel: " +
                         "$prompt -> $resultMsg"
+            } else if (success) {
+                "[ASYNC_AGENT_ACTION_ONLY] Tarea asíncrona: se completó la acción '$actionName' ($resultMsg) " +
+                        "pero el runtime local no respondió; no hay análisis de IA en este resultado."
             } else {
-                "[ASYNC_AGENT_ACTION_ONLY] Tarea asíncrona: se ejecutó la acción '$actionName' ($resultMsg) " +
-                        "pero el modelo local no respondió; no hay análisis de IA en este resultado."
+                "[ASYNC_AGENT_ACTION_FAILED] Tarea asíncrona: la acción '$actionName' NO se ejecutó " +
+                        "($resultMsg) y el runtime local no respondió."
             }
         )
         _consoleLogs.update { it + consoleLog }
 
-        // Save memory item
-        addMemory("jarvis_async_last_run", "AutonomousAgent", "Completado '$prompt' -> $resultMsg")
+        val memoryResult = if (success) "Completado" else "Fallido"
+        val modelNote = if (modelAnswered) "El modelo aportó análisis." else "El runtime no respondió."
+        addMemory(
+            "jarvis_async_last_run",
+            "AutonomousAgent",
+            "$memoryResult '$prompt' -> $resultMsg. $modelNote"
+        )
         recalculateStats()
     }
 
@@ -1601,6 +1675,16 @@ class ClawEngine(
                 return
             }
 
+            val tokensResumen = (textoResumen.length / 4).coerceAtLeast(1)
+            if (tokensResumen >= original) {
+                appendConsoleLog(
+                    "MEMORY_COMPACT",
+                    "[RECHAZADO] El resumen no reduce el conteo estimado: $original -> $tokensResumen tokens. " +
+                            "Las ${pendientes.size} entradas originales se conservan."
+                )
+                return
+            }
+
             // El resumen entra como una entrada marcada isCompacted y las originales salen de la
             // bóveda: así el ahorro se puede leer, no sólo contarlo.
             val compactada = MemoryItem(
@@ -1608,7 +1692,7 @@ class ClawEngine(
                 key = "resumen-memoria",
                 category = "Core",
                 value = textoResumen,
-                tokenCount = (textoResumen.length / 4).coerceAtLeast(1),
+                tokenCount = tokensResumen,
                 isCompacted = true,
                 updatedAt = horaLocal()
             )
@@ -1878,7 +1962,7 @@ class ClawEngine(
                 val compacted = memories.count { it.isCompacted }
                 val ratioPct = if (memories.isNotEmpty()) compacted * 100 / memories.size else 0
                 "[SYSTEM MEMORY REPORT]\n" +
-                " • Vault Tokens: ${memories.sumOf { it.tokenCount }} tokens\n" +
+                " • Vault Tokens (estimados, ≈ caracteres ÷ 4): ${memories.sumOf { it.tokenCount }}\n" +
                 " • Compacted Entries: $compacted / ${memories.size}\n" +
                 " • Compaction Ratio: $ratioPct% de las entradas guardadas\n" +
                 " • Estado: ${if (memories.isEmpty()) "sin entradas guardadas todavía" else "${memories.size} entradas en el store local de esta app"}"
@@ -2051,9 +2135,26 @@ class ClawEngine(
      */
     fun nombreProveedorActivo(): String = cerebroActivo().nombre
 
+    private fun tokensEstimados(texto: String): Int =
+        if (texto.isEmpty()) 0 else (texto.length + 3) / 4
+
+    private fun tokensDeChatMessage(mensaje: OllamaChatMessage): Int =
+        tokensEstimados(mensaje.role) + tokensEstimados(mensaje.content)
+
+    private fun costeDelContexto(
+        systemPrompt: String,
+        userText: String,
+        historial: Int,
+        generacion: Int,
+        reservaDeFormato: Int
+    ): Int = tokensEstimados(systemPrompt) + tokensEstimados(userText) + historial + generacion + reservaDeFormato
+
     private companion object {
         const val HISTORY_MESSAGES_FOR_CONTEXT = 10
         const val MAX_GENERATED_TOKENS = 512
+        const val MIN_GENERATED_TOKENS = 64
+        const val FALLBACK_CONTEXT_TOKENS = 4096
+        const val CONTEXT_SAFETY_TOKENS = 256
 
         /** Cuánto estado real se vuelca en el prompt de cada acción rápida. */
         const val QUICK_ACTION_LOG_SAMPLE = 20

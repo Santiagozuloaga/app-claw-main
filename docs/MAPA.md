@@ -1,51 +1,105 @@
 # MAPA — CLAW Android (`app-claw-main`)
 
-Alcance de este índice: **núcleo del motor** (engine + core + viewmodel). No cubre `ui/` (Compose) ni `service/`, `widget/`.
-Paquete raíz: `app/src/main/java/com/example/clawcode/`. Ficheros `.kt` totales del repo: 71.
-Símbolos verificados con `grep` el 2026-10-11 contra el árbol actual. Ruta y símbolo verificados por separado.
+Alcance de este índice: **núcleo del motor** (engine + core + viewmodel) y las pantallas que
+tocan el runtime. Ficheros `.kt` de `app/src/main`: **63** (medido el 2026-11-26).
+Paquete raíz: `app/src/main/java/com/example/clawcode/`.
+
+Cifras de líneas medidas el 2026-11-26 con `wc -l`. Símbolos verificados con `grep` el mismo día
+contra el árbol actual. Ruta y símbolo verificados por separado.
 
 ## Capas y dependencias
 
-`viewmodel/ClawViewModel.kt` → `engine/ClawEngine.kt` → `engine/OllamaClient.kt`
-`ui/screens/ModelScreen.kt` → `core/model/QwenModelBridgeService.kt` → `engine/OllamaClient.kt`
-`engine/ClawEngine.kt` → `engine/MobileActionEngine.kt` (instanciado en el ViewModel, no en el engine)
-Toda la capa `core/` → `data/model/Models.kt` (tipos de datos compartidos)
-
-Evidencia: `ClawEngine` solo aparece referenciado desde `ClawViewModel.kt`; `QwenModelBridgeService` solo desde su propio fichero y `ui/screens/ModelScreen*.kt`.
+- `viewmodel/ClawViewModel.kt` → `engine/ClawEngine.kt` → `engine/ProveedorInferencia.kt`
+  (implementaciones: `OllamaClient`, `OpenAiCompatibleClient`, `SageClient`).
+- `ui/screens/ModelManagerScreen.kt` → `core/model/QwenModelBridgeService.kt` → `ProveedorInferencia`.
+- `engine/ClawEngine.kt` → `engine/MobileActionEngine.kt` (lo instancia el ViewModel, no el motor).
+- `engine/ClawEngine.kt` → `core/storage/OllamaConfigStore.kt`, `core/storage/SesionesChatStore.kt`,
+  `core/storage/ChatHistoryStore.kt`, `core/memory/MemoryStore.kt` (Room).
+- Toda la capa `core/` → `data/model/Models.kt` (tipos de datos compartidos).
 
 ## Ficheros clave
 
-- `engine/ClawEngine.kt` (1393 líneas) — estado global de la app y orquestación. Expone StateFlows:
-  `tasks`, `memories`, `tools`, `stats`, `ollamaConfig`, `chatAwaitingRuntime`, `consoleLogs`, `isCompacting`, `whatsAppMessages`, `jarvisModfile`, `fileAttachments`, `chatMessages`, `hardwareTelemetry` (verificado, 2026-10-11)
-  - `class ClawEngine(...)` en línea 12, con `private val ollamaClient: OllamaClient = OllamaClient()` (línea 13) y un segundo cliente de sonda, `private val hostProbeClient = OllamaClient(connectTimeoutSeconds = 2, readTimeoutSeconds = 8)` (línea 1226).
-- `engine/OllamaClient.kt` (321 líneas) — único camino real de inferencia: HTTP contra Ollama.
-  `data class OllamaChatMessage(role, content)`, `data class OllamaChatReply` (text, model, thinking, promptTokens, completionTokens, tokensPerSecond, latencyMs, stopReason), `data class OllamaModelInfo` (name, sizeBytes, isCloudStub), `class OllamaClient` (línea 74). Verificado 2026-10-11.
-- `engine/MobileActionEngine.kt` (705 líneas) — acciones de dispositivo y TTS.
-  `class MobileActionEngine(context) : TextToSpeech.OnInitListener`, `speak(...)`, `getInstalledApps()`, `launchAppByName(appNameQuery)`, `getActionCatalog()`, `executeActionIntent(...)`, `parseNaturalLanguageToFunctionCall(prompt)`. Verificado 2026-10-11.
-- `core/model/QwenModelBridgeService.kt` (198 líneas) — puente de modelo local; **no** ejecuta inferencia propia, delega en `OllamaClient`.
-  `sealed class QwenModelBridgeState`, `data class QwenTestInferenceResult`, `class QwenModelBridgeService`, `bridgeState`, `lastTestResult`, `activeModelName` (valor inicial `"sin verificar"`), `suspend loadQwenModelAsync(...)`, `suspend runTestInference(...)`, `suspend unloadModelAsync()`. Verificado 2026-10-11.
-- `core/storage/OllamaConfigStore.kt` (65 líneas) — persistencia de la configuración de Ollama.
-  `interface OllamaConfigStore` (`load()`, `save(config)`), implementaciones `InMemoryOllamaConfigStore` y `PrefsOllamaConfigStore(context)`. Verificado 2026-10-11.
-- `core/EventBus.kt` (23 líneas) — `object EventBus` con `events: SharedFlow<AppEvent>`, `suspend publish(event)`, `tryPublish(event)`. Verificado 2026-10-11.
-- `viewmodel/ClawViewModel.kt` (331 líneas) — `class ClawViewModel(application) : AndroidViewModel`, construye `engine` y `mobileActionEngine`, y **espeja** cada StateFlow del engine con `stateIn(...)` (líneas 22-82+). Verificado 2026-10-11.
-- `data/model/Models.kt` — vocabulario de datos: `TaskStatus`, `Priority`, `AgentTask`, `MemoryItem`, `McpTool`, `AgentStats`, `ConsoleLog`, `MobileActionCategory`, `InstalledApp`, `ModelTaskMode`, `AgentPersonality`, `ThermalState`, `JarvisModfile`, `ChatMessage`, `HardwareTelemetry`, `OllamaConfig`. Verificado 2026-10-11.
+- `engine/ClawEngine.kt` (2266 líneas) — estado global de la app y orquestación. StateFlows
+  expuestos: `tasks`, `memories`, `tools`, `stats`, `ollamaConfig`, `chatAwaitingRuntime`,
+  `consoleLogs`, `isCompacting`, `whatsAppMessages`, `jarvisModfile`, `fileAttachments`,
+  `chatMessages`, `sesiones`, `sesionActiva`, `hardwareTelemetry`.
+  - `class ClawEngine(ollamaClient: ProveedorInferencia, configStore, chatStore, sesionesStore)`.
+  - `runLocalInference()` es la única vía de inferencia del chat: aplica el presupuesto de
+    contexto, llama al proveedor activo y devuelve `Result<OllamaChatReply>`.
+  - `cerebroActivo()` decide el backend según `OllamaConfig.proveedor` (`ollama`,
+    `openai-compatible`, `sage`).
+- `engine/ProveedorInferencia.kt` (53 líneas) — puerto de cerebro: `nombre`, `chat(...)`,
+  `listCompletionModels(...)`, `loadedModelFootprint(...)` y `unloadModel(...)` (con
+  implementación por defecto que declara la ausencia del endpoint).
+- `engine/OllamaClient.kt` (528 líneas) — cliente HTTP real contra Ollama: `POST /api/chat`
+  (`stream`, `think:false`, `num_predict`, `num_ctx`), `GET /api/tags`, `GET /api/ps` y
+  `POST /api/generate` con `keep_alive:0` para descargar el modelo.
+- `engine/OpenAiCompatibleClient.kt`, `engine/SageClient.kt` — otros dos backends tras el mismo
+  puerto. No exponen huella de RAM: devuelven `failure` para que la interfaz diga "sin medir".
+- `engine/MobileActionEngine.kt` — acciones de dispositivo y TTS: `executeActionIntent(...)`,
+  `parseNaturalLanguageToFunctionCall(prompt)`, `getActionCatalog()`, `launchAppByName(...)`.
+- `core/model/QwenModelBridgeService.kt` (256 líneas) — verificación del modelo servido por HTTP.
+  `QwenModelBridgeState` (`Unloaded`, `Loading`, `Ready`, `Inferring`, `Error`),
+  `QwenTestInferenceResult`, `loadQwenModelAsync(...)`, `runTestInference(...)`,
+  `unloadModelAsync()`. `Ready` publica `sizeMb` **y** `sizeOrigin` para no confundir peso en
+  disco con RAM cargada.
+- `core/storage/OllamaConfigStore.kt` — `interface OllamaConfigStore` (`load()`, `save(config)`),
+  `InMemoryOllamaConfigStore` y `PrefsOllamaConfigStore(context)`.
+- `core/EventBus.kt` — `object EventBus` con `events: SharedFlow<AppEvent>`, `publish(event)`,
+  `tryPublish(event)`.
+- `viewmodel/ClawViewModel.kt` — `class ClawViewModel(application) : AndroidViewModel`; espeja cada
+  StateFlow del motor con `stateIn(WhileSubscribed)`. **Trampa conocida**: un espejo sin
+  suscriptor se queda congelado en su valor inicial.
+- `data/model/Models.kt` — vocabulario compartido: `TaskStatus`, `Priority`, `AgentTask`,
+  `MemoryItem`, `McpTool`, `AgentStats`, `ConsoleLog`, `JarvisModfile`, `ChatMessage`,
+  `HardwareTelemetry`, `OllamaConfig`, entre otros.
+
+## Pantallas que tocan el runtime
+
+`ui/screens/`: `JarvisChatScreen`, `DashboardScreen`, `UnifiedConsoleScreen`,
+`DiagnosticConsole`, `OpenClawOllamaScreen`, `ModelManagerScreen`, `ConfigModfileScreen`,
+`JarvisAgentDesignerScreen`, `ClawLiveScreen`, `SystemPerformanceReportScreen`,
+`DiskSpaceManagerScreen`, `MemoryScreen`, `TasksScreen`, `ToolsScreen`, `TerminalScreen`,
+`MobileActionsScreen`, `PermissionsScreen`, `AvatarSelectionScreen`.
+
+`service/`: `ClawLiveBackgroundService.kt`, `AnunciadorAccesibilidad.kt`.
+`widget/`: `ClawAppWidgetProvider.kt`.
 
 ## Puntos de entrada
 
-- `ClawApplication.kt` — `class ClawApplication : Application()`
-- `MainActivity.kt` — `class MainActivity : ComponentActivity()`, `enum class NavigationTab(route, title, icon)`
-- `service/ClawLiveBackgroundService.kt` — servicio en segundo plano
-- Arnés de verificación sin SDK: `../../_verify/compile.sh` y `../../_verify/run.sh` (fuera del repo)
+- `ClawApplication.kt` — `class ClawApplication : Application()`.
+- `MainActivity.kt` — `class MainActivity : ComponentActivity()`, `enum class NavigationTab(...)`.
+
+## Verificación sin Android SDK
+
+```bash
+cd tools/verify-offsdk
+bash compile.sh                 # compila las fuentes REALES del módulo + los arneses
+bash run.sh verify.VerifyE2EKt  # ejecuta un arnés concreto
+```
+
+Ficheros de arnés en `tools/verify-offsdk/`: **39**. Compilan el Kotlin real del módulo contra
+stubs funcionales de Android; `compile.sh` **no** compila las pantallas Compose ni `MainActivity.kt`
+(eso lo detecta Gradle).
+
+Build real de Android (wrapper versionado en el repo):
+
+```bash
+./gradlew :app:assembleDebug
+```
 
 ## Cómo validar este mapa
 
 ```bash
-cd app/src/main/java/com/example/clawcode
-grep -c "chatMessages" engine/ClawEngine.kt viewmodel/ClawViewModel.kt
-grep -n "class OllamaClient" engine/OllamaClient.kt
+grep -c "chatMessages" app/src/main/java/com/example/clawcode/engine/ClawEngine.kt
+grep -n "class OllamaClient" app/src/main/java/com/example/clawcode/engine/OllamaClient.kt
+grep -rn "ProveedorInferencia" app/src/main/java/com/example/clawcode --include=*.kt
 ```
+
 Si un grep de símbolo citado falla, la sección está obsoleta: regenerarla antes de volver a usarla.
 
 ## Límites de este índice
 
-Índice estático producido por búsqueda, no un grafo de llamadas: no sabe quién llama a qué dentro de un fichero, ni tipos resueltos, ni reflexividad. Los ficheros de `ui/` solo aparecen donde un grep los nombró explícitamente.
+Índice estático producido por búsqueda: no sabe quién llama a qué dentro de un fichero, ni tipos
+resueltos, ni reflexividad. Los ficheros de `ui/` aparecen por su nombre, no por su grafo de
+llamadas. La lista de pantallas se comprobó con `ls`, no con navegación en runtime.

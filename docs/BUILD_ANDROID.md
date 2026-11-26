@@ -36,8 +36,11 @@ BUILD SUCCESSFUL
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
-APK del 2026-11-26: **29.290.400 bytes**;
-SHA-256 `12f44df9c4fd394d87e2e8333c696d27560637262d122649d427287e6c517b17`.
+APK del 2026-11-26 (ronda posterior): **29.866.133 bytes**;
+SHA-256 `f07f7de3f170d4708791787a301c30a241cbef7e632386036aea3fd58b4e4f05`
+(`BUILD SUCCESSFUL in 2m 53s`, con los cambios del motor, del puente Qwen y de `ModelManagerScreen`).
+APK de la ronda anterior: 29.290.400 bytes, SHA-256
+`12f44df9c4fd394d87e2e8333c696d27560637262d122649d427287e6c517b17`.
 
 ## Verificación off-SDK
 
@@ -53,8 +56,9 @@ bash run.sh verify.VerifyConnectorsKt
 bash run.sh verify.VerificarMotorKt
 ```
 
-La suite completa comprende **38 arneses**. El total de asserts y el resultado de la última corrida
-quedan registrados en `docs/BITACORA_2026-11-11.md`; no se sustituye por una cifra heredada.
+La suite completa comprende **39 arneses** (38 con aserciones + `VerifyTelemetryLog`, que sólo
+imprime un diagnóstico). El total de asserts y el resultado de la última corrida quedan
+registrados en `docs/BITACORA_2026-11-11.md`; no se sustituye por una cifra heredada.
 
 ## Teléfono por USB y túnel adb
 

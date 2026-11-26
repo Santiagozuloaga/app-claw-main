@@ -41,4 +41,13 @@ interface ProveedorInferencia {
      * devuelven failure para que la tarjeta "Tokens" siga diciendo "sin medir".
      */
     suspend fun loadedModelFootprint(hostUrl: String, model: String): Result<OllamaModelFootprint>
+
+    /**
+     * Descarga del modelo ya cargado en el servidor. Solo Ollama expone el contrato; los demás
+     * declaran la ausencia en lugar de fingir que una variable local liberó pesos.
+     */
+    suspend fun unloadModel(hostUrl: String, model: String): Result<Unit> =
+        Result.failure(
+            UnsupportedOperationException("El proveedor '$nombre' no expone un endpoint para descargar modelos")
+        )
 }

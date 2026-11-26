@@ -5,13 +5,15 @@ import com.example.clawcode.core.storage.ModelStorage
 import com.example.clawcode.data.model.OllamaConfig
 import com.example.clawcode.engine.OllamaChatRequest
 import com.example.clawcode.engine.OllamaClient
+import com.example.clawcode.engine.ProveedorInferencia
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 sealed class QwenModelBridgeState {
     object Unloaded : QwenModelBridgeState()
@@ -20,7 +22,8 @@ sealed class QwenModelBridgeState {
         val modelName: String,
         val quantType: String,
         val contextLength: Int,
-        val loadedSizeMb: Float
+        val sizeMb: Float,
+        val sizeOrigin: String
     ) : QwenModelBridgeState()
     data class Inferring(val currentTokens: Int, val tokensPerSecond: Float) : QwenModelBridgeState()
     data class Error(val message: String) : QwenModelBridgeState()
@@ -30,16 +33,20 @@ data class QwenTestInferenceResult(
     val outputText: String,
     val latencyMs: Long,
     val tokensPerSecond: Float,
-    val ramUsedMb: Float,
+    val memoryMb: Float,
+    val memoryOrigin: String,
     val modelVersion: String
 )
 
 class QwenModelBridgeService(
     private val context: Context,
-    private val ollamaClient: OllamaClient = OllamaClient(),
+    private val provider: ProveedorInferencia = OllamaClient(),
     private val configProvider: () -> OllamaConfig = { OllamaConfig() }
 ) {
 
+    // La pantalla construye el servicio con Context. El almacenamiento no interviene en la
+    // verificación HTTP, pero la firma pública existente lo recibe.
+    @Suppress("unused")
     private val modelStorage = ModelStorage(context)
 
     private val _bridgeState = MutableStateFlow<QwenModelBridgeState>(QwenModelBridgeState.Unloaded)
@@ -53,6 +60,8 @@ class QwenModelBridgeService(
 
     private var activeQuantType: String = ""
     private var activeContextLength: Int = 0
+    private var activeSizeMb: Float = 0f
+    private var activeSizeOrigin: String = "sin dato del runtime"
 
     /**
      * Carga REAL: la app no mapea tensores GGUF en el proceso, delega en el runtime local.
@@ -62,11 +71,14 @@ class QwenModelBridgeService(
     suspend fun loadQwenModelAsync(modelDescriptor: ModelDescriptor): Boolean = withContext(Dispatchers.IO) {
         val config = configProvider()
         try {
-            _bridgeState.value = QwenModelBridgeState.Loading(20, "Consultando el runtime local en ${config.hostUrl}...")
+            _bridgeState.value = QwenModelBridgeState.Loading(
+                20,
+                "Consultando el runtime ${provider.nombre} en ${config.hostUrl}..."
+            )
 
-            val catalogue = ollamaClient.listCompletionModels(config.hostUrl).getOrElse { error ->
+            val catalogue = provider.listCompletionModels(config.hostUrl).getOrElse { error ->
                 _bridgeState.value = QwenModelBridgeState.Error(
-                    "No se pudo verificar '${modelDescriptor.name}' en el runtime local: " +
+                    "No se pudo verificar '${modelDescriptor.name}' en el runtime: " +
                             (error.message ?: error.javaClass.simpleName)
                 )
                 return@withContext false
@@ -90,17 +102,23 @@ class QwenModelBridgeService(
                 return@withContext false
             }
 
-            _bridgeState.value = QwenModelBridgeState.Loading(85, "Leyendo peso y cuantización reales de '${resolved.name}'...")
+            _bridgeState.value = QwenModelBridgeState.Loading(
+                85,
+                "Leyendo peso y cuantización declarados por el runtime para '${resolved.name}'..."
+            )
 
             activeModelName = resolved.name
             activeQuantType = resolved.quantType.ifBlank { "sin dato del runtime" }
             activeContextLength = resolved.contextLength
+            activeSizeMb = resolved.sizeBytes / (1024f * 1024f)
+            activeSizeOrigin = "peso declarado por ${provider.nombre}"
 
             _bridgeState.value = QwenModelBridgeState.Ready(
                 modelName = resolved.name,
                 quantType = activeQuantType,
                 contextLength = activeContextLength,
-                loadedSizeMb = resolved.sizeBytes / (1024f * 1024f)
+                sizeMb = activeSizeMb,
+                sizeOrigin = activeSizeOrigin
             )
             true
         } catch (ce: CancellationException) {
@@ -118,76 +136,116 @@ class QwenModelBridgeService(
      * Sustituye a la simulación anterior de tokens/latencia: todas las métricas
      * devueltas provienen del servidor de inferencia, no de valores inventados.
      */
-    suspend fun runTestInference(prompt: String): QwenTestInferenceResult = withContext(Dispatchers.IO) {
-        val startTime = System.currentTimeMillis()
-        _bridgeState.value = QwenModelBridgeState.Inferring(currentTokens = 0, tokensPerSecond = 0f)
+    /** Ejecuta el turno contra el proveedor configurado y actualiza el estado con los deltas. */
+    suspend fun runTestInference(prompt: String): QwenTestInferenceResult =
+        withContext(Dispatchers.IO) {
+            val startTime = System.currentTimeMillis()
+            val deltas = AtomicInteger(0)
+            val firstDeltaAt = AtomicLong(0L)
+
+            _bridgeState.value = QwenModelBridgeState.Inferring(0, 0f)
+            val config = configProvider()
+            val reply = provider.chat(
+                OllamaChatRequest(
+                    hostUrl = config.hostUrl,
+                    model = config.modelName,
+                    systemPrompt = TEST_SYSTEM_PROMPT,
+                    history = emptyList(),
+                    userText = prompt,
+                    temperature = 0.7f,
+                    topP = 0.9f,
+                    stopTokens = emptyList(),
+                    maxTokens = TEST_MAX_TOKENS
+                )
+            ) { delta ->
+                val ahora = System.currentTimeMillis()
+                firstDeltaAt.compareAndSet(0L, ahora)
+                val emitidos = deltas.incrementAndGet()
+                val ventanaMs = (ahora - firstDeltaAt.get()).coerceAtLeast(1L)
+                _bridgeState.value = QwenModelBridgeState.Inferring(
+                    currentTokens = emitidos,
+                    tokensPerSecond = emitidos * 1000f / ventanaMs
+                )
+            }
+
+            reply.fold(
+                onSuccess = { inference ->
+                    activeModelName = inference.model
+                    val footprint = provider.loadedModelFootprint(config.hostUrl, inference.model).getOrNull()
+                    if (footprint != null) {
+                        activeQuantType = footprint.quantType.ifBlank { "sin dato del runtime" }
+                        if (footprint.contextLength > 0) activeContextLength = footprint.contextLength
+                        activeSizeMb = footprint.ramMb
+                        activeSizeOrigin = "RAM declarada por ${provider.nombre}"
+                    } else {
+                        activeSizeMb = 0f
+                        activeSizeOrigin = "sin dato de RAM del runtime"
+                    }
+
+                    val result = QwenTestInferenceResult(
+                        outputText = inference.text,
+                        latencyMs = inference.latencyMs,
+                        tokensPerSecond = inference.tokensPerSecond,
+                        memoryMb = footprint?.ramMb ?: 0f,
+                        memoryOrigin = if (footprint != null) "RAM declarada por ${provider.nombre}" else "sin dato del runtime",
+                        modelVersion = "${inference.model} @ ${config.hostUrl}"
+                    )
+                    _lastTestResult.value = result
+                    _bridgeState.value = QwenModelBridgeState.Ready(
+                        modelName = inference.model,
+                        quantType = activeQuantType,
+                        contextLength = activeContextLength,
+                        sizeMb = activeSizeMb,
+                        sizeOrigin = activeSizeOrigin
+                    )
+                    result
+                },
+                onFailure = { error ->
+                    val reason = error.message ?: error.javaClass.simpleName
+                    _bridgeState.value = QwenModelBridgeState.Error("Inferencia real fallida: $reason")
+                    val result = QwenTestInferenceResult(
+                        outputText = "Sin respuesta del modelo: $reason",
+                        latencyMs = System.currentTimeMillis() - startTime,
+                        tokensPerSecond = 0f,
+                        memoryMb = 0f,
+                        memoryOrigin = "sin dato del runtime",
+                        modelVersion = "${config.modelName} @ ${config.hostUrl}"
+                    )
+                    _lastTestResult.value = result
+                    result
+                }
+            )
+        }
+
+    /** Descarga real del modelo en el runtime. Cambiar una variable local no libera memoria. */
+    suspend fun unloadModelAsync(): Boolean = withContext(Dispatchers.IO) {
+        if (activeModelName == "sin verificar") {
+            _bridgeState.value = QwenModelBridgeState.Error(
+                "Nada que descargar: todavía no se verificó un modelo en el runtime."
+            )
+            return@withContext false
+        }
 
         val config = configProvider()
-        val reply = ollamaClient.chat(
-            OllamaChatRequest(
-                hostUrl = config.hostUrl,
-                model = config.modelName,
-                systemPrompt = TEST_SYSTEM_PROMPT,
-                history = emptyList(),
-                userText = prompt,
-                temperature = 0.7f,
-                topP = 0.9f,
-                stopTokens = emptyList(),
-                maxTokens = TEST_MAX_TOKENS
-            )
-        )
-
-        reply.fold(
-            onSuccess = { inference ->
-                activeModelName = inference.model
-                val footprint = ollamaClient.loadedModelFootprint(config.hostUrl, inference.model).getOrNull()
-                if (footprint != null) {
-                    activeQuantType = footprint.quantType
-                    activeContextLength = footprint.contextLength
-                }
-
-                val result = QwenTestInferenceResult(
-                    outputText = inference.text,
-                    latencyMs = inference.latencyMs,
-                    tokensPerSecond = inference.tokensPerSecond,
-                    ramUsedMb = footprint?.ramMb ?: processMemoryMb(),
-                    modelVersion = "${inference.model} @ ${config.hostUrl}"
-                )
-
-                _lastTestResult.value = result
-                _bridgeState.value = QwenModelBridgeState.Ready(
-                    modelName = inference.model,
-                    quantType = activeQuantType,
-                    contextLength = activeContextLength,
-                    loadedSizeMb = footprint?.ramMb ?: 0f
-                )
-                result
+        provider.unloadModel(config.hostUrl, activeModelName).fold(
+            onSuccess = {
+                activeModelName = "sin verificar"
+                activeQuantType = ""
+                activeContextLength = 0
+                activeSizeMb = 0f
+                activeSizeOrigin = "sin dato del runtime"
+                _lastTestResult.value = null
+                _bridgeState.value = QwenModelBridgeState.Unloaded
+                true
             },
             onFailure = { error ->
-                val reason = error.message ?: error.javaClass.simpleName
-                _bridgeState.value = QwenModelBridgeState.Error("Inferencia real fallida: $reason")
-
-                val result = QwenTestInferenceResult(
-                    outputText = "Sin respuesta del modelo: $reason",
-                    latencyMs = System.currentTimeMillis() - startTime,
-                    tokensPerSecond = 0f,
-                    ramUsedMb = 0f,
-                    modelVersion = "${config.modelName} @ ${config.hostUrl}"
+                _bridgeState.value = QwenModelBridgeState.Error(
+                    "El runtime no pudo descargar '${activeModelName}': " +
+                            (error.message ?: error.javaClass.simpleName)
                 )
-                _lastTestResult.value = result
-                result
+                false
             }
         )
-    }
-
-    private fun processMemoryMb(): Float {
-        val runtime = Runtime.getRuntime()
-        return (runtime.totalMemory() - runtime.freeMemory()) / (1024f * 1024f)
-    }
-
-    suspend fun unloadModelAsync() = withContext(Dispatchers.IO) {
-        _bridgeState.value = QwenModelBridgeState.Unloaded
-        _lastTestResult.value = null
     }
 
     private companion object {

@@ -5,6 +5,11 @@ import com.example.clawcode.core.storage.InMemoryOllamaConfigStore
 import com.example.clawcode.data.model.TaskStatus
 import com.example.clawcode.engine.ClawEngine
 import com.example.clawcode.engine.MobileActionEngine
+import com.example.clawcode.engine.OllamaChatReply
+import com.example.clawcode.engine.OllamaChatRequest
+import com.example.clawcode.engine.OllamaModelFootprint
+import com.example.clawcode.engine.OllamaModelInfo
+import com.example.clawcode.engine.ProveedorInferencia
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
@@ -83,6 +88,45 @@ private fun engineFor(host: String): ClawEngine {
     return engine
 }
 
+private class ProveedorEnProceso(private val fallar: Boolean = false) : ProveedorInferencia {
+    val prompts = Collections.synchronizedList(mutableListOf<String>())
+    override val nombre: String = "proveedor-de-prueba"
+
+    override suspend fun chat(
+        request: OllamaChatRequest,
+        onToken: ((String) -> Unit)?
+    ): Result<OllamaChatReply> {
+        prompts.add(request.userText)
+        if (fallar) return Result.failure(IllegalStateException("runtime de prueba caído"))
+        return Result.success(
+            OllamaChatReply(
+                text = "Análisis del modelo: la acción del sistema falló.",
+                model = request.model,
+                thinking = "",
+                promptTokens = request.userText.length / 4,
+                completionTokens = 8,
+                tokensPerSecond = 10f,
+                latencyMs = 1L,
+                stopReason = "stop"
+            )
+        )
+    }
+
+    override suspend fun listCompletionModels(hostUrl: String): Result<List<OllamaModelInfo>> =
+        Result.success(emptyList())
+
+    override suspend fun loadedModelFootprint(hostUrl: String, model: String): Result<OllamaModelFootprint> =
+        Result.failure(UnsupportedOperationException("sin huella"))
+}
+
+private fun engineConProveedor(proveedor: ProveedorInferencia): ClawEngine =
+    ClawEngine(
+        ollamaClient = proveedor,
+        configStore = InMemoryOllamaConfigStore()
+    ).apply {
+        updateOllamaConfig("http://127.0.0.1:11434", MODEL, WEBHOOK, false)
+    }
+
 fun main() = runBlocking {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -99,7 +143,7 @@ fun main() = runBlocking {
     }
     delay(200)
     val turno = scope.async {
-        engine.runAsyncAgentTaskLoop("enciende la linterna", MobileActionEngine(Context()))
+        engine.runAsyncAgentTaskLoop("EXECUTA:linterna", MobileActionEngine(Context()))
     }
     val runtimeRecibido = fake.chatStarted.await(10, TimeUnit.SECONDS)
     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
@@ -159,7 +203,7 @@ fun main() = runBlocking {
     println()
     println("=== AL-3: runtime caído -> la acción del SO NO se pierde y no se inventa el análisis ===")
     val dead = engineFor("http://127.0.0.1:11499")
-    runBlocking { dead.runAsyncAgentTaskLoop("enciende la linterna", MobileActionEngine(Context())) }
+    runBlocking { dead.runAsyncAgentTaskLoop("EXECUTA:linterna", MobileActionEngine(Context())) }
     val deadTask = dead.tasks.value.first()
     check("la tarea sigue completándose", deadTask.status == TaskStatus.COMPLETED, "estado=${deadTask.status}")
     check("la acción del dispositivo se ejecutó igual",
@@ -193,7 +237,7 @@ fun main() = runBlocking {
             delay(40)
         }
     }
-    engine2.runAsyncAgentTaskLoop("sube el brillo", MobileActionEngine(Context()))
+    engine2.runAsyncAgentTaskLoop("EXECUTA:brillo", MobileActionEngine(Context()))
     // Se observa hasta que el estado se apague, con tope, en vez de dormir una cifra fijada a ojo.
     val waitCap = System.currentTimeMillis() + 5_000L
     while (!cleared.get() && System.currentTimeMillis() < waitCap) delay(50)
@@ -203,6 +247,52 @@ fun main() = runBlocking {
         sawWaiting.count { it != null } >= 2, "muestras=${sawWaiting.count { it != null }}")
     check("y lo apaga al terminar", engine2.chatAwaitingRuntime.value == null,
         "final=${engine2.chatAwaitingRuntime.value}")
+
+    println()
+    println("=== AL-5: acción fallida + modelo -> ERROR, sin ejecución inventada ===")
+    val proveedor = ProveedorEnProceso()
+    val engine5 = engineConProveedor(proveedor)
+    engine5.runAsyncAgentTaskLoop("FALLA:lee una imagen", MobileActionEngine(Context()))
+    val tareaFallida = engine5.tasks.value.first()
+    check("una acción fallida termina ERROR aunque el modelo responda",
+        tareaFallida.status == TaskStatus.ERROR && tareaFallida.progress == 0.5f,
+        "estado=${tareaFallida.status} progreso=${tareaFallida.progress}")
+    check("el prompt del modelo recibe el fracaso y prohíbe afirmar ejecución",
+        proveedor.prompts.single().contains("intentada y FALLIDA") &&
+                proveedor.prompts.single().contains("No afirmes que se ejecutó"),
+        proveedor.prompts.single().take(220))
+    check("la tarea registra MOBILE_ACTION_FAILED y no MOBILE_ACTION_EXECUTED",
+        tareaFallida.logs.any { it.contains("[MOBILE_ACTION_FAILED]") } &&
+                tareaFallida.logs.none { it.contains("[MOBILE_ACTION_EXECUTED]") },
+        tareaFallida.logs.first().take(180))
+    check("la consola nombra el proveedor real en vez de escribir Ollama fijo",
+        engine5.consoleLogs.value.any {
+            it.message.contains("inferencia REAL vía proveedor-de-prueba")
+        },
+        engine5.consoleLogs.value.last { it.message.contains("MODEL_RESPONSE_GENERATED") }.message.take(180))
+    check("la memoria guarda Fallido y no Completado",
+        engine5.memories.value.first().value.startsWith("Fallido ") &&
+                !engine5.memories.value.first().value.startsWith("Completado "),
+        engine5.memories.value.first().value.take(180))
+
+    println()
+    println("=== AL-6: acción fallida + runtime caído -> ERROR y progreso 0 ===")
+    val proveedorCaido = ProveedorEnProceso(fallar = true)
+    val engine6 = engineConProveedor(proveedorCaido)
+    engine6.runAsyncAgentTaskLoop("FALLA:lee una imagen", MobileActionEngine(Context()))
+    val tareaDobleFallo = engine6.tasks.value.first()
+    check("doble fallo termina ERROR y no avanza como trabajo completado",
+        tareaDobleFallo.status == TaskStatus.ERROR && tareaDobleFallo.progress == 0.0f,
+        "estado=${tareaDobleFallo.status} progreso=${tareaDobleFallo.progress}")
+    check("la reserva dice que la acción no se ejecutó",
+        tareaDobleFallo.logs.last().contains("NO ejecutada") &&
+                tareaDobleFallo.logs.none { it.contains("[MOBILE_ACTION_EXECUTED]") },
+        tareaDobleFallo.logs.last().take(180))
+    check("la consola y la memoria conservan el doble fallo",
+        engine6.consoleLogs.value.any { it.message.contains("[ASYNC_AGENT_ACTION_FAILED]") } &&
+                engine6.memories.value.first().value.startsWith("Fallido ") &&
+                engine6.memories.value.first().value.contains("runtime no respondió"),
+        engine6.memories.value.first().value.take(180))
 
     fake.stop(); fake2.stop(); scope.cancel()
 

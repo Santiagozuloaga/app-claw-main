@@ -65,7 +65,9 @@ data class OllamaChatRequest(
     val temperature: Float,
     val topP: Float,
     val stopTokens: List<String>,
-    val maxTokens: Int
+    val maxTokens: Int,
+    /** Ventana declarada por el runtime; 0 significa que el motor aún no la midió. */
+    val contextTokens: Int = 0
 )
 
 /**
@@ -180,6 +182,9 @@ class OllamaClient(
                     put("temperature", request.temperature.toDouble())
                     put("top_p", request.topP.toDouble())
                     put("num_predict", request.maxTokens)
+                    if (request.contextTokens > 0) {
+                        put("num_ctx", request.contextTokens)
+                    }
                     if (request.stopTokens.isNotEmpty()) {
                         put("stop", buildJsonArray { request.stopTokens.forEach { add(it) } })
                     }
@@ -427,6 +432,53 @@ class OllamaClient(
                 quantType = entry["details"]?.jsonObject
                     ?.get("quantization_level")?.jsonPrimitive?.contentOrNull ?: "desconocida"
             )
+        }
+    }
+
+    override suspend fun unloadModel(hostUrl: String, model: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            try {
+                Result.success(executeUnloadModel(hostUrl, model))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Result.failure(
+                    OllamaInferenceException(
+                        "No se pudo descargar '$model' de ${hostUrl.trimEnd('/')}: ${e.javaClass.simpleName}: ${e.message}",
+                        e
+                    )
+                )
+            }
+        }
+
+    private fun executeUnloadModel(hostUrl: String, model: String) {
+        val url = "${hostUrl.trim().trimEnd('/')}/api/generate"
+        val payload = buildJsonObject {
+            put("model", model)
+            put("prompt", "")
+            put("stream", false)
+            put("keep_alive", 0)
+        }.toString()
+        val httpCall = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        httpClient.newCall(httpCall).execute().use { response ->
+            val rawBody = response.body?.string().orEmpty()
+            val serverError = runCatching {
+                json.parseToJsonElement(rawBody).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+            }.getOrNull()
+            if (!response.isSuccessful) {
+                throw OllamaInferenceException(
+                    if (!serverError.isNullOrBlank()) "Ollama HTTP ${response.code}: $serverError"
+                    else "Ollama HTTP ${response.code} en $url"
+                )
+            }
+            if (!serverError.isNullOrBlank()) {
+                throw OllamaInferenceException("Ollama rechazó descargar '$model': $serverError")
+            }
         }
     }
 
