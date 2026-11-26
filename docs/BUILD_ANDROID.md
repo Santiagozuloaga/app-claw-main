@@ -1,62 +1,92 @@
-# Cómo llevar CLAW Android a un dispositivo, con lo que hay en esta máquina
+# Compilar y probar CLAW Android en esta máquina
 
-Guía corta y comprobable. Nada de aquí está afirmado como "ya funciona en Android": **la app no se ha
-compilado ni ejecutado en un dispositivo** porque en esta máquina no hay Android SDK ni Gradle
-(verificado: sin `ANDROID_HOME`, sin `%LOCALAPPDATA%\Android\Sdk`, sin `~/.gradle`, sin
-`gradle/wrapper`, y sólo JRE 1.8 + el JBR 25 de IntelliJ).
+Estado comprobado el **2026-11-26**: el toolchain Android está instalado, el wrapper está versionado y
+`:app:assembleDebug` terminó con `BUILD SUCCESSFUL`. El APK resultado se compiló con JDK 17 y SDK 35.
+Esto **no** sustituye la verificación visual ni conductual en el teléfono: #15, #31 y #59 siguen
+pendientes de dispositivo.
 
-## Lo que sí está instalado
+## Toolchain instalado
 
-| Pieza | Dónde | Versión comprobada |
+| Pieza | Ruta | Versión comprobada |
 |---|---|---|
-| `adb` / platform-tools | `<ruta_de_plataforma>\adb.exe` | 1.0.41 (37.0.1-15733141) |
-| Ollama en el PC | `http://127.0.0.1:11434` | 0.34.4, modelo local `qwen2.5:0.5b` (397 MB), escuchando **sólo** en 127.0.0.1 |
-| Kotlin CLI del IDE | `IntelliJ IDEA 2026.1.3/plugins/Kotlin/kotlinc` | 2.3.10 (usada por `tools/verify-offsdk`) |
+| JDK | `C:/Users/Admin/android-tools/jdk-17.0.21.1+2` | Temurin 17.0.21.1+2 |
+| Android SDK | `C:/Users/Admin/android-tools/sdk` | platform 35 y build-tools 35.0.0 |
+| Gradle | `gradle/wrapper/gradle-wrapper.properties` | 8.11.1 |
+| Kotlin de la app | `gradle/libs.versions.toml` | 2.0.21 |
+| Kotlin CLI del IDE | `IntelliJ IDEA 2026.1.3/plugins/Kotlin/kotlinc` | 2.3.10, sólo para `tools/verify-offsdk` |
+| Ollama en el PC | `http://127.0.0.1:11434` | 0.34.4; modelos locales medidos por `/api/tags` |
 
-## Ruta recomendada: teléfono por USB + túnel adb (sin recompilar ajustes ni abrir la LAN)
+`local.properties` apunta al SDK anterior. Java 8 sigue en el `PATH` general de la máquina: para
+compilar hay que fijar `JAVA_HOME` explícitamente, como en el comando de abajo.
 
-```bat
-adb devices                                  # confirma el teléfono
-adb reverse tcp:11434 tcp:11434              # 127.0.0.1 del teléfono -> Ollama del PC
+## Compilar el APK
+
+Desde la raíz del repo, en Git Bash:
+
+```bash
+export JAVA_HOME="C:/Users/Admin/android-tools/jdk-17.0.21.1+2"
+export PATH="$JAVA_HOME/bin:$PATH"
+./gradlew :app:assembleDebug
 ```
 
-Y en **Ajustes → Ollama** de la app: `http://127.0.0.1:11434`. Esta combina dos cosas que ya están
-ciertas en el código: `127.0.0.1` está dentro de `RUNTIME_HOST_CANDIDATES` y
-`res/xml/network_security_config.xml` ya autoriza el HTTP en claro en loopback, así que no hay que
-tocar configuración ni exponer el servicio a la red. Al terminar, `adb reverse --remove-all`.
+Salida esperada y ya obtenida en esta ronda:
 
-## Las otras dos rutas y por qué cuestan más
+```text
+BUILD SUCCESSFUL
+app/build/outputs/apk/debug/app-debug.apk
+```
 
-- **Ejecutar Ollama en el propio teléfono** (`pkg install com.ollama.android` o Termux): mismo host
-  `http://127.0.0.1:11434`, pero el modelo y su RAM quedan en el dispositivo.
-- **IP LAN del PC**: exige (1) añadir esa IP a `network_security_config.xml` y **recompilar**, porque
-  Android bloquea HTTP en claro a hosts no listados, y (2) arrancar Ollama con
-  `OLLAMA_HOST=0.0.0.0:11434`, porque de fábrica rechaza conexiones de otras máquinas. El chat ya lo
-  dice en la pista que imprime cuando falla la conexión.
+APK del 2026-11-26: **29.290.400 bytes**;
+SHA-256 `12f44df9c4fd394d87e2e8333c696d27560637262d122649d427287e6c517b17`.
 
-## Compilar (cuando exista el toolchain)
+## Verificación off-SDK
 
-El repo **no trae wrapper**, así que Gradle no es reproducible tal cual. Con JDK 17 y un Gradle 8.x
-del sistema, el comando mínimo para generar el wrapper es `gradle wrapper --gradle-version 8.9` y
-luego `gradlew assembleDebug`. Alternativa: abrir la carpeta `app-claw-main` en Android Studio, que
-añade el wrapper y baja el SDK. AGP 8.7.3 y Kotlin 2.0.21 ya están fijados en
-`gradle/libs.versions.toml`; `compileSdk 35`, `minSdk 24`.
+Estos arneses compilan y ejecutan las fuentes Kotlin reales contra stubs funcionales de Android.
+No compilan las pantallas Compose ni `MainActivity.kt`; para eso está Gradle. Deben ejecutarse desde
+su propio directorio porque varias pruebas resuelven rutas relativas:
 
-## Qué comprobar al primer arranque (esperado documentado, no afirmado)
+```bash
+cd tools/verify-offsdk
+bash compile.sh
+bash run.sh verify.VerifyStreamingKt
+bash run.sh verify.VerifyConnectorsKt
+bash run.sh verify.VerificarMotorKt
+```
 
-1. Chat: el mensaje aparece en una burbuja que **crece mientras el modelo genera** (stream NDJSON).
-   Antes de llegar el primer token debe verse `Consultando 'qwen2.5:0.5b' en http://127.0.0.1:11434`.
-2. Mensaje vacío desde el micrófono: no publica turno ni petición (consola `[INPUT_REJECTED]`).
-3. Dos envíos rápidos: burbujas alternadas `USER, JARVIS, USER, JARVIS`, nunca dos turnos a la vez.
-4. `/sys` y `/diag`: sin cifras inventadas; CPU como delta de `/proc/stat`; batería/RAM "-1/sin medir"
-   hasta el primer sondeo (~5 s).
-5. `/bridge`: debe decir `Estado del socket: NUNCA ABIERTO`; el puente de WhatsApp no existe en esta
-   build y la demo local lo dice en vez de afirmar envíos.
-6. Matar la app y reabrirla: el historial vuelve (últimos 60 mensajes, `claw_chat_history.xml`).
-7. Si Ollama está caído: una sola burbuja con `[Runtime local sin respuesta]` y la pista correcta.
+La suite completa comprende **38 arneses**. El total de asserts y el resultado de la última corrida
+quedan registrados en `docs/BITACORA_2026-11-11.md`; no se sustituye por una cifra heredada.
 
-## Verificación disponible hoy
+## Teléfono por USB y túnel adb
 
-`tools/verify-offsdk` (18 verificaciones, 481 asserts) compila y ejecuta las fuentes reales del módulo
-`app` con kotlinc del IDE, stubs funcionales de Android y Ollama real del PC. No sustituye al paso 5 de
-la escalera (emulador/dispositivo): lo deja listo y documentado.
+Sin abrir la LAN ni tocar el firewall:
+
+```bat
+adb devices
+adb reverse tcp:11434 tcp:11434
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+```
+
+En **Ajustes → Ollama** de la app se usa `http://127.0.0.1:11434`, que también es el host de fábrica.
+`res/xml/network_security_config.xml` autoriza HTTP en claro sólo para loopback. Al terminar:
+
+```bat
+adb reverse --remove-all
+```
+
+Las alternativas siguen siendo: ejecutar Ollama en el propio teléfono, o configurar una IP LAN. La
+segunda exige recompilar la lista de cleartext y arrancar Ollama con `OLLAMA_HOST=0.0.0.0:11434`;
+no es la ruta recomendada aquí.
+
+## Qué comprobar en el dispositivo
+
+1. Chat: la burbuja crece mientras llega NDJSON y antes del primer token se ve el estado de espera.
+2. Micrófono vacío: no publica turno ni petición; consola `[INPUT_REJECTED]`.
+3. Dos envíos rápidos: `USER, JARVIS, USER, JARVIS`, nunca dos turnos simultáneos.
+4. `/sys` y `/diag`: sin cifras inventadas; CPU como delta de `/proc/stat`; batería/RAM sin medir
+   hasta que exista una lectura real.
+5. `/bridge`: `Estado del socket: NUNCA ABIERTO`; la demo local no afirma envíos.
+6. Reinicio de app: el historial vuelve desde las preferencias.
+7. Ollama caído: una sola burbuja con `[Runtime local sin respuesta]` y la pista del host correcto.
+8. Herramientas: los estados verificados se distinguen de los interruptores activados; una
+   herramienta sin sonda queda «sin verificar».
+9. Voz: confirmar en pantalla el botón «Probar Voz JARVIS» (#59).

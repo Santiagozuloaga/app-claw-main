@@ -8,11 +8,10 @@ package verify
  * procesador usando el cliente de RED de Gemini con `modelName = "gemini-nano"` y una clave
  * placeholder, o sea: salía a la red para fallar.
  *
- * Método: invariantes sobre el texto real del fichero. `AppConnectorManager.kt` NO entra en la
- * compilación off-SDK porque depende de `com.google.ai.client.generativeai`, `PackageManager` y
- * `android.net.Uri`, que no están en `libs/`. Así que aquí se comprueba la estructura que sostiene
- * la afirmación (orden del retorno temprano, presencia de la sonda, valores de fábrica) y se dice
- * expresamente que la ejecución conductual de este fichero no está probada.
+ * Método: invariantes sobre el texto real del fichero. La ejecución conductual del manager está en
+ * `VerifyConnectorBehavior.kt`, que usa stubs funcionales de PackageManager, Uri y GenerativeModel.
+ * Aquí se comprueba además el contrato de la pantalla: qué herramientas consultan cada estado y
+ * qué dos cadenas exactas pueden contar como verificadas.
  */
 
 private var failures = 0
@@ -97,9 +96,28 @@ fun main() {
         src.contains("estados[\"Notion\"]") && src.contains("estados[\"GitHub\"]"), "mismas claves")
 
     println()
-    println("  NOTA de método: este fichero no se compila fuera del SDK (GenerativeModel, " +
-            "PackageManager, android.net.Uri no están en libs/); lo verificado son invariantes " +
-            "estructurales sobre la fuente real, no ejecución conductual.")
+    println("=== CN-5: ToolsScreen no inventa estados para herramientas sin sonda ===")
+    check("las cinco superficies consultan su estado real",
+        pantalla.contains("tool.name.contains(\"WhatsApp\", ignoreCase = true) -> estados[\"WhatsApp\"]") &&
+            pantalla.contains("tool.name.contains(\"Notion\", ignoreCase = true) -> estados[\"Notion\"]") &&
+            pantalla.contains("tool.name.contains(\"GitHub\", ignoreCase = true) -> estados[\"GitHub\"]") &&
+            pantalla.contains("tool.name.contains(\"Gmail\", ignoreCase = true) || tool.name.contains(\"Drive\", ignoreCase = true) -> estados[\"Google Workspace\"]") &&
+            pantalla.contains("tool.name.contains(\"Edge\", ignoreCase = true) -> estados[\"AI Edge (Gemini Nano)\"]"),
+        "WhatsApp/Notion/GitHub/Workspace/Edge mapeados")
+    check("una herramienta sin sonda devuelve null, no 'Verificada y Activa'",
+        pantalla.contains("else -> null"), "sin verificar")
+    check("sólo las dos cadenas que el manager devuelve cuentan como positivas",
+        literales(src).let { manager ->
+            manager.contains("Verificada (Instalada)") && manager.contains("Token propio configurado")
+        } && pantalla.contains("estado == \"Verificada (Instalada)\" || estado == \"Token propio configurado\""),
+        "Verificada (Instalada) / Token propio configurado")
+    check("el interruptor activado se presenta como preferencia, no como conexión",
+        pantalla.contains("interruptores activados (preferencia guardada)"),
+        "el contador separa preferencia de verificación")
+
+    println()
+    println("  NOTA de método: VerifyConnectorBehavior ejecuta el manager real con stubs; este " +
+            "fichero verifica invariantes de fuente del manager y del contrato de ToolsScreen.")
     println()
     println(if (failures == 0) "RESULTADO CONECTORES: 0 FAIL" else "RESULTADO CONECTORES: $failures FAIL")
 }

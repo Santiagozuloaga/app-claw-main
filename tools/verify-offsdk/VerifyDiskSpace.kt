@@ -125,12 +125,18 @@ fun main() {
 
     println()
     println("=== DS-4: StatFs se consulta; si falla, la cifra dice 'sin medir' ===")
-    check("el total del dispositivo es medido, no el literal 128,0 GB",
-        resumen.totalDeviceStorageGb > 0f && kotlin.math.abs(resumen.totalDeviceStorageGb - 128f) > 1f,
-        "totalGb=${resumen.totalDeviceStorageGb}")
-    check("el libre es medido, no el literal 16,4 GB",
-        resumen.freeDeviceStorageGb > 0f && kotlin.math.abs(resumen.freeDeviceStorageGb - 16.4f) > 1f,
-        "libreGb=${resumen.freeDeviceStorageGb}")
+    val stat = android.os.StatFs(android.os.Environment.getDataDirectory().path)
+    val blockSize = stat.blockSizeLong
+    val totalEsperado = (stat.blockCountLong * blockSize) / (1024f * 1024f * 1024f)
+    val libreEsperado = (stat.availableBlocksLong * blockSize) / (1024f * 1024f * 1024f)
+    check("el total del dispositivo coincide con la lectura directa de StatFs",
+        resumen.totalDeviceStorageGb > 0f &&
+            kotlin.math.abs(resumen.totalDeviceStorageGb - totalEsperado) < 0.02f,
+        "totalGb=${resumen.totalDeviceStorageGb} statFs=$totalEsperado")
+    check("el libre coincide con StatFs dentro de lo que puede cambiar durante la prueba",
+        resumen.freeDeviceStorageGb >= 0f &&
+            kotlin.math.abs(resumen.freeDeviceStorageGb - libreEsperado) < 1f,
+        "libreGb=${resumen.freeDeviceStorageGb} statFs=$libreEsperado")
 
     FakeFileDirs.clearAll()
     println()

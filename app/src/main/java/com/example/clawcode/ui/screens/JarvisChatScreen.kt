@@ -188,7 +188,9 @@ fun JarvisChatScreen(
                             text = awaiting,
                             color = TextMuted,
                             fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                            modifier = Modifier
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .testTag("chat_awaiting_runtime")
                         )
                     }
                 }

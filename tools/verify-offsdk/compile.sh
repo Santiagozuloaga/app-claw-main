@@ -126,7 +126,7 @@ SRC=(
   "$V/stub/AndroidUri.kt"
   "$V/stub/GenerativeAi.kt"
   "$V/VerifyConnectorBehavior.kt"
-  # Prueba JUnit del propio proyecto: se ejecuta aquí porque no hay gradlew ni SDK.
+  # Pruebas JUnit propias ejecutadas con stubs; Gradle sigue verificando la build Android real.
   "$TEST/JarvisVoiceUnitTest.kt"
   "$TEST/ChatRealInferenceTest.kt"
   "$TEST/RealOllamaIntegrationTest.kt"

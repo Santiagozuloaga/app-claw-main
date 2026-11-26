@@ -9,10 +9,13 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -35,15 +38,21 @@ private fun check(name: String, condition: Boolean, detail: String) {
 private const val WEBHOOK = "https://api.openclaw.io/v1/whatsapp/webhook"
 private const val MODEL = "modelodepega:1"
 
-private class AgentOllama(val sleepMs: Long) {
+private class AgentOllama(
+    val sleepMs: Long,
+    private val responseGate: CountDownLatch? = null
+) {
     val prompts = Collections.synchronizedList(mutableListOf<String>())
     val firstChatAt = AtomicLong(0L)
+    val chatStarted = CountDownLatch(1)
 
     val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         createContext("/api/chat") { exchange ->
             val body = exchange.requestBody.readBytes().decodeToString()
             if (firstChatAt.get() == 0L) firstChatAt.set(System.nanoTime())
             prompts.add(body)
+            chatStarted.countDown()
+            responseGate?.await()
             Thread.sleep(sleepMs)
             respond(exchange, 200, CHAT_REPLY)
         }
@@ -78,7 +87,8 @@ fun main() = runBlocking {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     println("=== AL-1: el modelo local participa realmente en el bucle asíncrono ===")
-    val fake = AgentOllama(700)
+    val releaseResponse = CountDownLatch(1)
+    val fake = AgentOllama(0, releaseResponse)
     val engine = engineFor(fake.baseUrl)
     var halfProgressAt = 0L
     scope.launch {
@@ -88,9 +98,17 @@ fun main() = runBlocking {
         }
     }
     delay(200)
-    val startedAt = System.currentTimeMillis()
-    engine.runAsyncAgentTaskLoop("enciende la linterna", MobileActionEngine(Context()))
-    val elapsed = System.currentTimeMillis() - startedAt
+    val turno = scope.async {
+        engine.runAsyncAgentTaskLoop("enciende la linterna", MobileActionEngine(Context()))
+    }
+    val runtimeRecibido = fake.chatStarted.await(10, TimeUnit.SECONDS)
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+    while (halfProgressAt == 0L && System.nanoTime() < deadline) delay(10)
+    val tareaEsperando = engine.tasks.value.firstOrNull()?.let {
+        it.status == TaskStatus.RUNNING && it.progress == 0.5f
+    } == true
+    releaseResponse.countDown()
+    turno.await()
     delay(200)
 
     check("el bucle preguntó al modelo (1 petición real)", fake.prompts.size == 1,
@@ -107,12 +125,9 @@ fun main() = runBlocking {
     check("el progreso de 0.5 ocurre ANTES de consultar el modelo",
         halfProgressAt != 0L && fake.firstChatAt.get() != 0L && halfProgressAt < fake.firstChatAt.get(),
         "mitad=<${halfProgressAt}> chat=<${fake.firstChatAt.get()}>")
-    // Relativo a lo que el propio runtime tardó: si la máquina está cargada, las dos cifras crecen
-    // juntas y la aserción no se vuelve intermitente. El límite alto sigue teniendo dientes porque
-    // los delay() coreografiados que se eliminaron sumaban ~5000 ms extra.
-    check("el turno espera al runtime sin duraciones de relleno",
-        elapsed >= fake.sleepMs && elapsed < fake.sleepMs + 3_000L,
-        "duración=${elapsed}ms, runtime=${fake.sleepMs}ms")
+    check("el bucle espera la respuesta del runtime y no completa antes",
+        runtimeRecibido && tareaEsperando,
+        "runtimeRecibido=$runtimeRecibido tareaEnEspera=$tareaEsperando")
     check("la tarea termina COMPLETED con progreso 1.0",
         engine.tasks.value.first().status == TaskStatus.COMPLETED && engine.tasks.value.first().progress == 1.0f,
         "estado=${engine.tasks.value.first().status} progreso=${engine.tasks.value.first().progress}")

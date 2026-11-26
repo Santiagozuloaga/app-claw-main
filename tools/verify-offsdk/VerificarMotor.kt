@@ -46,9 +46,9 @@ import kotlinx.coroutines.runBlocking
  *  - `runtimeSnapshot()` mandaba al modelo `conectado=true`, "CPU 0%" y "batería -1%" como si fueran
  *    lecturas; `/sys status` juraba "runtime confirmado por inferencia previa" con el
  *    `isConnected=true` de fábrica, antes del primer turno.
- *  - Las cáscaras sin ningún instanciador (browser/, sage/, vision/, CameraModule) se borraron, y el
- *    código muerto que se queda (FileParserEngine, GitHubRepositoryModule) tiene que decir la verdad
- *    de lo que hace.
+ *  - Las cáscaras sin ningún instanciador (browser/, sage/, vision/, CameraModule, FileParserEngine,
+ *    OcrProcessor) se borraron, y el código muerto que se queda (GitHubRepositoryModule) tiene que
+ *    decir la verdad de lo que hace.
  *
  * Lo que NO prueba: nada que dependa de Compose (que el saludo se lea en pantalla), del
  * sintetizador de voz real, de los Intents del sistema ni de un ContentResolver de verdad; las
@@ -470,22 +470,29 @@ fun main() {
         referencias.joinToString(", ").ifEmpty { "0 referencias en el árbol de la app" })
 
     println()
-    println("--- MH-24..MH-26: FileParserEngine declara en vez de afirmar que analizó ---")
-    val parser = prosaDelFichero("engine/file/FileParserEngine.kt")
-    val exitosFalsos = listOf(
-        "ZIP Archive Inspected", "Contains compressed assets", "PDF Document Analyzed",
-        "PDF procesado estructuralmente", "DOCX Document Analyzed", "Documento procesado correctamente"
-    ).filter { parser.contains(it) }
-    check("MH-24 ningún ZIP/PDF/DOCX se autoproclama inspeccionado o procesado",
-        exitosFalsos.isEmpty(), exitosFalsos.joinToString(" | ").ifEmpty { "cero éxitos inventados" })
-    check("MH-25 las tres ramas de fallo declaran que no se extrajo nada",
-        parser.contains("[ZIP SIN INSPECCIONAR]") && parser.contains("[PDF SIN TEXTO EXTRAÍDO]") &&
-            parser.contains("[DOCX SIN TEXTO EXTRAÍDO]"),
-        "las tres rutas devuelven un fallo explícito")
-    check("MH-26 el PDF sin texto reporta los bytes que sí leyó",
-        parser.contains("var bytesLeidos = 0") &&
-            parser.contains("Se leyeron \$bytesLeidos bytes"),
-        "la única cifra del mensaje es una lectura real")
+    println("--- MH-24..MH-26: FileParserEngine/OcrProcessor se borraron; el OCR sigue declarado ---")
+    // MH-24..26 exigían que FileParserEngine declarara sus fallos en vez de fingir análisis. El
+    // 19-11 se borró junto con OcrProcessor: al cablearse la captura real se quedaron sin ningún
+    // consumidor. Los asserts se invierten (patrón MH-35/43): si alguien los resucita, revienta.
+    val parseriles = listOf("engine/file/FileParserEngine.kt", "engine/file/OcrProcessor.kt")
+    val quedanParser = parseriles.filter { rutaFuente(it) != null }
+    check("MH-24 FileParserEngine.kt y OcrProcessor.kt no vuelven al árbol",
+        quedanParser.isEmpty(),
+        quedanParser.joinToString(", ").ifEmpty { "los dos ficheros fuera (recuperables en el historial)" })
+    val refsParser = mutableListOf<String>()
+    arbolApp.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { f ->
+        val limpio = sinComentarios(f.readText())
+        listOf("FileParserEngine", "OcrProcessor").forEach { nombre ->
+            if (limpio.contains(nombre)) refsParser += "${f.name}:$nombre"
+        }
+    }
+    check("MH-25 nada del código vuelve a nombrar esas dos clases",
+        refsParser.isEmpty(),
+        refsParser.joinToString(", ").ifEmpty { "0 referencias en el árbol de la app" })
+    check("MH-26 la rama scan_image_ocr sigue declarando que ninguna imagen llegó a OCR",
+        Regex("\"scan_image_ocr\"\\s*->\\s*\\{[\\s\\S]*?Pair\\(\\s*false,\\s*\"Ninguna imagen llegó a OCR")
+            .containsMatchIn(codigoDe("engine/MobileActionEngine.kt")),
+        "el Pair(false, …) honesto sobrevive al borrado del procesador")
 
     println()
     println("--- MH-27..MH-31: MobileActionEngine deja de rellenar datos que el usuario no dio ---")
@@ -561,6 +568,21 @@ fun main() {
     check("MH-43 nada del código vuelve a nombrar CameraModule",
         refsCamara.isEmpty(),
         refsCamara.joinToString(", ").ifEmpty { "0 referencias en el árbol de la app" })
+
+    println()
+    println("--- MH-44..MH-45: el descubrimiento de host vestigial no vuelve; las pistas sí quedan ---")
+    // discoverRuntimeHost sólo podía "descubrir" 127.0.0.1 cuando el host de fábrica ya era
+    // 127.0.0.1: nunca cambiaba nada. Se borró el 19-11. Lo que SÍ hace trabajo real se queda:
+    // runtimeConnectionHint (pistas por host) y hostProbeClient (sonda de /diag y conectividad).
+    val motorCod = codigoDe("engine/ClawEngine.kt")
+    val vestigios = listOf("discoverRuntimeHost", "HOST_AUTORESOLVED", "RUNTIME_HOST_CANDIDATES", "FACTORY_HOST")
+        .filter { motorCod.contains(it) }
+    check("MH-44 ClawEngine ya no contiene la rama de descubrimiento de host",
+        vestigios.isEmpty(),
+        vestigios.joinToString(", ").ifEmpty { "los cuatro símbolos fuera del código" })
+    check("MH-45 las pistas por host y la sonda de conectividad siguen en el motor",
+        motorCod.contains("fun runtimeConnectionHint") && motorCod.contains("hostProbeClient"),
+        "runtimeConnectionHint + hostProbeClient presentes")
 
     println()
     println("--- MH-38: auto-prueba del lector de fuente (los asserts de texto no son vacíos) ---")

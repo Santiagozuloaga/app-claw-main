@@ -90,7 +90,7 @@ fun main() {
 
     val literals = literalRuntimeHosts()
     println("    hosts de runtime literalmente presentes en las fuentes: ${literals.sorted()}")
-    check("se encontró el host de descubrimiento 127.0.0.1", "127.0.0.1" in literals, "$literals")
+    check("se encontró el host de fábrica 127.0.0.1 en las fuentes", "127.0.0.1" in literals, "$literals")
     literals.filter { it in LOCAL_HOSTS }.forEach { h ->
         check("'$h' autorizado para HTTP en claro", h in allowed,
             if (h in allowed) "cubierto" else "NO cubierto -> IOException en dispositivo")

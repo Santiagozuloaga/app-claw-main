@@ -305,6 +305,21 @@ fun main() {
             !motor.contains("[VOICE_TTS_TRIGGERED]"),
         "cuando / cuando falla / sin motor")
 
+    println()
+    println("=== UI-8: el indicador de espera consume el estado real, no un texto fijo ===")
+    val chat = source("ui/screens/JarvisChatScreen.kt")
+    check("la pantalla se suscribe a chatAwaitingRuntime del ViewModel",
+        chat.contains("viewModel.chatAwaitingRuntime.collectAsState()"),
+        "collectAsState sobre el espejo del motor")
+    check("el item de espera usa el texto del estado y tiene un testTag estable",
+        chat.contains("val awaiting = awaitingRuntime") && chat.contains("if (awaiting != null)") &&
+            chat.contains("text = awaiting") && chat.contains("testTag(\"chat_awaiting_runtime\")"),
+        "espera real + chat_awaiting_runtime")
+    check("no se confunde la preferencia local con el transporte HTTP",
+        activity.contains("if (ollamaConfig.useOnDeviceLiteRTFallback) \"PREFERENCIA LOCAL SIN RUNTIME\" else \"RUNTIME HTTP\"") &&
+            panel.contains("if (ollamaConfig.useOnDeviceLiteRTFallback) \"SIN RUNTIME\" else \"HTTP\""),
+        "las dos derivaciones declaradas, sin SAFE MODE (Local)")
+
     // UI-9: ningun hash escrito a mano. ModelManagerScreen llevaba `sha256 = "f3a2b..."` en un
     // descriptor que se pasaba al puente, con 1,94 GB de tamano inventado en el mismo literal.
     val raizApp = listOf(

@@ -832,8 +832,9 @@ class ClawEngine(
                 return retryAttempt
             }
 
-            // El host configurado no responde en absoluto.
-            return discoverRuntimeHost(config.hostUrl, buildRequest, onToken) ?: firstAttempt
+            // El host configurado no responde: se conserva su error tal cual. No se sondea ni se
+            // reescribe ningún host por su cuenta; runtimeConnectionHint explica el remedio.
+            return firstAttempt
         } finally {
             _chatAwaitingRuntime.value = null
         }
@@ -849,50 +850,6 @@ class ClawEngine(
                         "Reintentando con el modelo local más ligero disponible: '$resolvedModel'."
             )
         }
-    }
-
-    /**
-     * El host que trae la app de fábrica (10.0.2.2) sólo existe dentro del emulador, así que
-     * en un teléfono el chat caería siempre en la reserva estática aunque haya un Ollama
-     * escuchando en el propio dispositivo. Se sondean candidatos baratos una sola vez y, si
-     * alguno sirve un modelo local, se adopta y se persiste.
-     *
-     * Devuelve null si no se encontró ningún runtime, para que el llamador conserve el error
-     * original en lugar de uno menos informativo.
-     */
-    private suspend fun discoverRuntimeHost(
-        configuredHost: String,
-        buildRequest: (String, String) -> OllamaChatRequest,
-        onToken: ((String) -> Unit)? = null
-    ): Result<OllamaChatReply>? {
-        if (configuredHost != FACTORY_HOST) return null
-        // Auto-descubrir hosts locales es una propiedad de Ollama en esta maquina (candidatos
-        // 127.0.0.1). Con otro proveedor la URL la escribio el usuario en Ajustes: sondear
-        // candidatos y quedarse con el primero seria reescribirle su configuracion.
-        if (_ollamaConfig.value.proveedor != OllamaConfig.PROVEEDOR_OLLAMA) return null
-
-        for (candidate in RUNTIME_HOST_CANDIDATES) {
-            val model = hostProbeClient.listCompletionModels(candidate)
-                .getOrNull()
-                ?.firstOrNull { !it.isCloudStub }
-                ?.name
-                ?: continue
-
-            _consoleLogs.update {
-                it + ConsoleLog(
-                    id = UUID.randomUUID().toString(),
-                    timestamp = horaLocal(),
-                    sender = "OLLAMA_HOST_DISCOVERY",
-                    message = "[HOST_AUTORESOLVED] $configuredHost no responde. Runtime local encontrado en " +
-                            "$candidate sirviendo '$model'. Configuración actualizada y guardada."
-                )
-            }
-            _ollamaConfig.update { it.copy(hostUrl = candidate, modelName = model) }
-            configStore.save(_ollamaConfig.value)
-
-            return ollamaClient.chat(buildRequest(candidate, model), onToken)
-        }
-        return null
     }
 
     fun updateJarvisModfile(
@@ -2101,16 +2058,6 @@ class ClawEngine(
         /** Cuánto estado real se vuelca en el prompt de cada acción rápida. */
         const val QUICK_ACTION_LOG_SAMPLE = 20
         const val QUICK_ACTION_MEMORY_SAMPLE = 15
-
-        /** Host que la app trae de fábrica; si el usuario lo cambió, se respeta su decisión. */
-        val FACTORY_HOST = OllamaConfig().hostUrl
-
-        /**
-         * Dónde puede estar escuchando Ollama cuando el host de fábrica no responde.
-         * 127.0.0.1 cubre un runtime en el propio dispositivo; el resto de la red no se
-         * sondea a propósito: escanear la LAN del usuario no es aceptable.
-         */
-        val RUNTIME_HOST_CANDIDATES = listOf("http://127.0.0.1:11434")
     }
 
     private fun recalculateStats() {

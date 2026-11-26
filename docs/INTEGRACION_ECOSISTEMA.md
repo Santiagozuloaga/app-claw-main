@@ -12,7 +12,7 @@ necesitan confirmación antes de construir nada encima.
 | Resultados de acciones del SO | `MobileActionEngine.executeActionIntent()` → `Pair<Boolean, String>` | `false` + motivo cuando no hay Intent mapeado | implementado |
 | Configuración del runtime | `OllamaConfigStore` (`PrefsOllamaConfigStore`) | host/modelo/webhook persistidos; `isConnected` **siempre** se recalcula, no se restaura | implementado y verificado |
 | Historial del chat | `ChatHistoryStore` (`PrefsChatHistoryStore`, últimos 60 mensajes) | conversación sobrevive al reinicio del proceso | nuevo en esta rama, verificado por arnés |
-| Registro de errores | `_consoleLogs` / `appendConsoleLog` con prefijos `[MODEL_RESPONSE_GENERATED]`, `[MODEL_INFERENCE_FALLBACK]`, `[INPUT_REJECTED]`, `[GROUNDING_UNAVAILABLE]`, `[HOST_AUTORESOLVED]`, `[TELEMETRY_POLL_FAILED]` | trazas legibles por un agente externo sin parsear UI | implementado |
+| Registro de errores | `_consoleLogs` / `appendConsoleLog` con prefijos `[MODEL_RESPONSE_GENERATED]`, `[MODEL_INFERENCE_FALLBACK]`, `[INPUT_REJECTED]`, `[GROUNDING_UNAVAILABLE]`, `[MODEL_AUTORESOLVED]`, `[TELEMETRY_POLL_FAILED]` | trazas legibles por un agente externo sin parsear UI | implementado |
 | Eventos internos | `core/EventBus` (`AppEvent.UserMessageSent`, `ClawMessageGenerated`, `HardwareStatusUpdated`) | difusión interna en el proceso | **no** es un puente entre procesos |
 | Tareas del agente | `ClawEngine.tasks: StateFlow<List<AgentTask>>` con `progress` y `logs` | avance real por turno | implementado |
 
