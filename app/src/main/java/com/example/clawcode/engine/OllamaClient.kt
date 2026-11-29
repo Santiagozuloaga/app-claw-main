@@ -35,7 +35,8 @@ data class OllamaChatReply(
     val completionTokens: Int,
     val tokensPerSecond: Float,
     val latencyMs: Long,
-    val stopReason: String
+    val stopReason: String,
+    val modelSelector: String = model
 )
 
 data class OllamaModelInfo(
@@ -350,10 +351,10 @@ class OllamaClient(
             model = answeredModel,
             thinking = thinking.toString(),
             metrics = metrics,
-            // En modo stream el chunk terminal repite eval_count; si faltara, el número de
-            // deltas recibidos es la medida real de tokens generados en este turno.
+            // Los deltas NDJSON no son tokens: pueden estar vacíos, agrupar varios tokens o
+            // representar razonamiento. Sin eval_count la métrica queda explícitamente sin medir.
             completionTokens = metrics["eval_count"]?.jsonPrimitive?.intOrNull
-                ?.takeIf { it > 0 } ?: chunksReceived,
+                ?.takeIf { it > 0 } ?: 0,
             latencyMs = System.currentTimeMillis() - startedAt,
             stopReason = stopReason
         )

@@ -52,7 +52,9 @@ private class StreamOllama(
     private val deltas: List<String>,
     private val gapMs: Long,
     private val truncateBeforeTerminal: Boolean = false,
-    private val afterDelta: List<CountDownLatch> = emptyList()
+    private val afterDelta: List<CountDownLatch> = emptyList(),
+    private val incluirMetricas: Boolean = true,
+    private val incluirDuracion: Boolean = true
 ) {
     val chatBodies = Collections.synchronizedList(mutableListOf<String>())
 
@@ -85,9 +87,12 @@ private class StreamOllama(
                 }
                 if (!truncateBeforeTerminal) {
                     // El chunk terminal es el único que trae las métricas reales del turno.
+                    val metricas = buildList {
+                        if (incluirMetricas) add("\"eval_count\":${deltas.size}")
+                        if (incluirDuracion) add("\"eval_duration\":${deltas.size * 1_000_000L}")
+                    }.joinToString(",", prefix = ",")
                     val terminal = """{"model":"$MODEL","message":{"role":"assistant","content":""},""" +
-                            """"done":true,"done_reason":"stop","prompt_eval_count":33,""" +
-                            """"eval_count":${deltas.size},"eval_duration":${deltas.size * 1_000_000L}}"""
+                            """"done":true,"done_reason":"stop","prompt_eval_count":33""" + metricas + "}"
                     out.write((terminal + "\n").toByteArray())
                     out.flush()
                 }
@@ -278,19 +283,52 @@ fun main() = runBlocking {
         engine2.ollamaConfig.value.isConnected.toString())
     cut2.stop()
 
+    println("=== ST-11: sin eval_count los deltas no se convierten en tokens medidos ===")
+    val sinMetricas = StreamOllama(DELTAS, gapMs = 5, incluirMetricas = false, incluirDuracion = true)
+    val recibidosSinMetricas = mutableListOf<String>()
+    val replySinMetricas = OllamaClient().chat(requestFor(sinMetricas.baseUrl)) { recibidosSinMetricas += it }.getOrThrow()
+    check("ST-11a el texto completo sigue llegando por los deltas", replySinMetricas.text == FULL_TEXT && recibidosSinMetricas == DELTAS, "deltas=${recibidosSinMetricas.size}")
+    check("ST-11b sin eval_count los tokens de salida quedan sin medir", replySinMetricas.completionTokens == 0, "tokens=${replySinMetricas.completionTokens} deltas=${DELTAS.size}")
+    check("ST-11c con duración pero sin tokens los tokens/s quedan sin medir", replySinMetricas.tokensPerSecond == 0f, "tps=${replySinMetricas.tokensPerSecond}")
+    val engineSinMetricas = engineAt(sinMetricas.baseUrl)
+    engineSinMetricas.sendChatMessage("turno sin métricas", null, null, MobileActionEngine(Context()))
+    check("ST-11d la telemetría del motor tampoco fabrica tokens/s", engineSinMetricas.hardwareTelemetry.value.tokensPerSecond == 0f, "tps=${engineSinMetricas.hardwareTelemetry.value.tokensPerSecond}")
+    val logSinMetricas = engineSinMetricas.consoleLogs.value.lastOrNull {
+        it.message.contains("[MODEL_RESPONSE_GENERATED]")
+    }?.message.orEmpty()
+    engineSinMetricas.sendConsolePrompt("/sys status")
+    val estadoSinMetricas = engineSinMetricas.consoleLogs.value.last().message
+    check("ST-11e /sys status y el log de inferencia declaran tokens/s sin medir",
+        estadoSinMetricas.contains("Throughput medido: sin medir") &&
+            logSinMetricas.contains("tokens=sin medir") && logSinMetricas.contains("sin medir") &&
+            !estadoSinMetricas.contains("0,00") && !logSinMetricas.contains("0,00 t/s"),
+        "estado=${estadoSinMetricas.lineSequence().firstOrNull { it.contains("Throughput") }} log=$logSinMetricas")
+    engineSinMetricas.sendConsolePrompt("/bridge")
+    val puenteSinMetricas = engineSinMetricas.consoleLogs.value.last().message
+    check("ST-11f /bridge no afirma que no hubo turno cuando el turno no informó tokens/s",
+        puenteSinMetricas.contains("sin medir todavía: el runtime no informó tokens/s") &&
+            !puenteSinMetricas.contains("ningún turno ha consultado"),
+        puenteSinMetricas.take(220))
+    engineSinMetricas.sendConsolePrompt("/diag")
+    val diagSinMetricas = engineSinMetricas.consoleLogs.value.last().message
+    check("ST-11g /diag tampoco convierte la ausencia de métricas en 'ningún turno'",
+        diagSinMetricas.contains("Última inferencia: sin medir") &&
+            !diagSinMetricas.contains("ninguna todavía"),
+        diagSinMetricas.lineSequence().firstOrNull { it.contains("Última inferencia") }.orEmpty())
+    sinMetricas.stop()
+
     println("=== ST-6: contra el Ollama real el texto llega token a token ===")
     val realHost = "http://127.0.0.1:11434"
-    val realModel = runCatching { OllamaClient(2, 5).listCompletionModels(realHost).getOrThrow() }
-        .getOrNull()?.firstOrNull { !it.isCloudStub }
+    val realModel = primerModeloLocal(realHost)
     if (realModel == null) {
-        check("hay un Ollama real contra el que medir el stream", false, "sin runtime en $realHost")
+        omitirLive("ST-6", "sin Ollama real en $realHost")
     } else {
         val realDeltas = Collections.synchronizedList(mutableListOf<String>())
         val realStamps = Collections.synchronizedList(mutableListOf<Long>())
         val realStartedAt = System.currentTimeMillis()
         val realReply = OllamaClient().chat(
             requestFor(realHost).copy(
-                model = realModel.name,
+                model = realModel,
                 userText = "Enumera en una frase larga diez colores y describe brevemente cada uno."
             )
         ) { delta ->
@@ -387,10 +425,10 @@ fun main() = runBlocking {
 
     println("=== ST-9: la burbuja crece a través del ViewModel con el Ollama real ===")
     if (realModel == null) {
-        check("hay runtime real para medir el camino completo", false, "sin Ollama en 127.0.0.1:11434")
+        omitirLive("ST-9", "sin Ollama real en $realHost")
     } else {
         val vm = com.example.clawcode.viewmodel.ClawViewModel(android.app.Application())
-        vm.engine.updateOllamaConfig(realHost, realModel.name, WEBHOOK, false)
+        vm.engine.updateOllamaConfig(realHost, realModel, WEBHOOK, false)
         val growth = Collections.synchronizedList(mutableListOf<Int>())
         val baselineIds = Collections.synchronizedSet(mutableSetOf<String>())
         val watchingVm = AtomicBoolean(true)

@@ -12,5 +12,6 @@ class Uri private constructor(val valor: String) {
 
     companion object {
         fun parse(valor: String): Uri = Uri(valor)
+        fun encode(valor: String): String = java.net.URLEncoder.encode(valor, "UTF-8").replace("+", "%20")
     }
 }

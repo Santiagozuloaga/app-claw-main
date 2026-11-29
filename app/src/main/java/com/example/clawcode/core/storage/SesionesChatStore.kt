@@ -5,11 +5,18 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 
 /**
- * Una conversación de la pantalla de chat. `modelo` es el nombre que el runtime usó en el último
- * turno realmente servido: se guarda por sesión porque D9 pide modelo por conversación, y
- * escribirlo sin haber servido un turno sería inventarlo.
+ * Una conversación de la pantalla de chat. `modelo` es el selector que el runtime usó en el
+ * último turno realmente servido: se guarda por sesión porque D9 pide modelo por conversación,
+ * y escribirlo sin haber servido un turno sería inventarlo. Host y proveedor permiten reabrir
+ * sesiones de SAGE sin interpretar su etiqueta compuesta como un proveedor.
  */
-data class SesionChat(val id: String, val titulo: String, val modelo: String = "")
+data class SesionChat(
+    val id: String,
+    val titulo: String,
+    val modelo: String = "",
+    val hostUrl: String = "",
+    val proveedor: String = ""
+)
 
 /**
  * Índice de conversaciones e historial de cada una. Sustituye al hilo único que ocupaba una sola
@@ -66,12 +73,18 @@ class PrefsSesionesChatStore(context: Context) : SesionesChatStore {
             .mapNotNull { linea ->
                 val partes = linea.split(SUB).map { decodificar(it) }
                 val id = partes.getOrElse(0) { "" }
-                if (id.isBlank()) null else SesionChat(id, partes.getOrElse(1) { "" }, partes.getOrElse(2) { "" })
+                if (id.isBlank()) null else SesionChat(
+                    id = id,
+                    titulo = partes.getOrElse(1) { "" },
+                    modelo = partes.getOrElse(2) { "" },
+                    hostUrl = partes.getOrElse(3) { "" },
+                    proveedor = partes.getOrElse(4) { "" }
+                )
             }
 
     override fun guardar(sesiones: List<SesionChat>) {
         val indice = sesiones.joinToString(SEP) { sesion ->
-            listOf(sesion.id, sesion.titulo, sesion.modelo)
+            listOf(sesion.id, sesion.titulo, sesion.modelo, sesion.hostUrl, sesion.proveedor)
                 .joinToString(SUB) { URLEncoder.encode(it, "UTF-8") }
         }
         prefs.edit().putString(KEY_INDEX, indice).apply()

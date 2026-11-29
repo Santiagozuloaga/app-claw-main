@@ -5,16 +5,27 @@ import com.example.clawcode.core.storage.InMemoryChatHistoryStore
 import com.example.clawcode.core.storage.InMemoryOllamaConfigStore
 import com.example.clawcode.core.storage.InMemorySesionesChatStore
 import com.example.clawcode.engine.ClawEngine
+import com.example.clawcode.engine.OllamaChatReply
+import com.example.clawcode.engine.OllamaChatRequest
+import com.example.clawcode.engine.OllamaModelFootprint
+import com.example.clawcode.engine.OllamaModelInfo
+import com.example.clawcode.engine.ProveedorInferencia
 import com.example.clawcode.data.model.ChatMessage
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * D9: el chat dejaba de ser un hilo único para convertirse en conversaciones con historial y modelo
@@ -35,11 +46,20 @@ private const val WEBHOOK = "https://api.openclaw.io/v1/whatsapp/webhook"
 
 private class RuntimeFalso(inicial: String = "qwen-servido:2", private val retardoMs: Long = 0) {
     @Volatile var modeloServido = inicial
+    @Volatile var modeloRechazado: String? = null
     val prompts = Collections.synchronizedList(mutableListOf<String>())
 
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         createContext("/api/chat") { exchange ->
-            prompts += exchange.requestBody.readBytes().decodeToString()
+            val cuerpo = exchange.requestBody.readBytes().decodeToString()
+            prompts += cuerpo
+            val solicitado = runCatching {
+                Json.parseToJsonElement(cuerpo).jsonObject["model"]?.jsonPrimitive?.content
+            }.getOrNull()
+            if (solicitado == modeloRechazado) {
+                respond(exchange, """{"error":"model '$solicitado' not found"}""", 404)
+                return@createContext
+            }
             if (retardoMs > 0) Thread.sleep(retardoMs)
             respond(
                 exchange,
@@ -56,12 +76,59 @@ private class RuntimeFalso(inicial: String = "qwen-servido:2", private val retar
     val baseUrl: String get() = "http://127.0.0.1:${server.address.port}"
     fun stop() = server.stop(0)
 
-    private fun respond(exchange: HttpExchange, body: String) {
+    private fun respond(exchange: HttpExchange, body: String, status: Int = 200) {
         val bytes = body.toByteArray()
         exchange.responseHeaders.add("Content-Type", "application/json")
-        exchange.sendResponseHeaders(200, bytes.size.toLong())
+        exchange.sendResponseHeaders(status, bytes.size.toLong())
         exchange.responseBody.use { it.write(bytes) }
     }
+}
+
+private class ServidorOpenAiFalso {
+    val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    @Volatile var ultimaAuthorization: String? = null
+
+    init {
+        server.createContext("/v1/models") { exchange ->
+            ultimaAuthorization = exchange.requestHeaders.getFirst("Authorization")
+            val bytes = """{"object":"list","data":[{"id":"modelo-servido"}]}""".toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+    }
+
+    val baseUrl: String get() = "http://127.0.0.1:${server.address.port}"
+    fun stop() = server.stop(0)
+}
+
+private class ProveedorSondaControlada : ProveedorInferencia {
+    override val nombre = "sonda-controlada"
+    val primeraEntrada = CountDownLatch(1)
+    val liberarPrimera = CountDownLatch(1)
+    private val llamadas = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile var resultadoPrimera: Result<List<OllamaModelInfo>> =
+        Result.success(listOf(OllamaModelInfo("modelo-servido", 1L, false)))
+
+    override suspend fun listCompletionModels(hostUrl: String): Result<List<OllamaModelInfo>> {
+        if (llamadas.getAndIncrement() == 0) {
+            primeraEntrada.countDown()
+            check(liberarPrimera.await(5, TimeUnit.SECONDS)) { "la sonda de prueba no se liberó" }
+            return resultadoPrimera
+        }
+        return Result.success(listOf(OllamaModelInfo("modelo-servido", 1L, false)))
+    }
+
+    override suspend fun chat(
+        request: OllamaChatRequest,
+        onToken: ((String) -> Unit)?
+    ): Result<OllamaChatReply> = Result.failure(UnsupportedOperationException("no se usa en la sonda"))
+
+    override suspend fun loadedModelFootprint(
+        hostUrl: String,
+        model: String
+    ): Result<OllamaModelFootprint> = Result.failure(UnsupportedOperationException("no se usa en la sonda"))
 }
 
 private fun turnoJarvis(engine: ClawEngine) =
@@ -80,6 +147,104 @@ private fun engineCon(
     )
     engine.updateOllamaConfig(runtime, modelo, WEBHOOK, false)
     return engine
+}
+
+private fun verificarSondaCredenciales() {
+    val origen = ServidorOpenAiFalso()
+    val ajeno = ServidorOpenAiFalso()
+    try {
+        val store = InMemoryOllamaConfigStore()
+        store.save(
+            com.example.clawcode.data.model.OllamaConfig(
+                hostUrl = origen.baseUrl,
+                modelName = "modelo-A",
+                proveedor = com.example.clawcode.data.model.OllamaConfig.PROVEEDOR_OPENAI,
+                apiKey = "clave-A-ficticia",
+                isConnected = false
+            )
+        )
+        val engine = ClawEngine(configStore = store)
+        val resultadoAjeno = runBlocking { engine.sondaRuntime(ajeno.baseUrl) }
+        check("SS-16a la sonda mide el host escrito aunque no sea el guardado", resultadoAjeno?.first == 1, "$resultadoAjeno")
+        check("SS-16b la clave del origen guardado no cruza al host ajeno", ajeno.ultimaAuthorization == null, "${ajeno.ultimaAuthorization}")
+        check(
+            "SS-16c sondear un host ajeno no conecta el runtime guardado",
+            engine.ollamaConfig.value.hostUrl == origen.baseUrl &&
+                engine.ollamaConfig.value.apiKey == "clave-A-ficticia" &&
+                !engine.ollamaConfig.value.isConnected,
+            "host=${engine.ollamaConfig.value.hostUrl} conectada=${engine.ollamaConfig.value.isConnected}"
+        )
+        val resultadoPropio = runBlocking { engine.sondaRuntime(origen.baseUrl) }
+        check(
+            "SS-16d el origen guardado sí recibe su clave y queda conectado",
+            resultadoPropio?.first == 1 && origen.ultimaAuthorization == "Bearer clave-A-ficticia" &&
+                engine.ollamaConfig.value.isConnected,
+            "auth=${origen.ultimaAuthorization} conectada=${engine.ollamaConfig.value.isConnected}"
+        )
+    } finally {
+        origen.stop()
+        ajeno.stop()
+    }
+}
+
+private fun verificarSondaTardia() {
+    val ambito = CoroutineScope(Dispatchers.IO)
+    val proveedor = ProveedorSondaControlada()
+    val engine = ClawEngine(ollamaClient = proveedor)
+    engine.updateOllamaConfig("http://origen-a.invalid:11434", "modelo-A", WEBHOOK, false)
+    val sonda = ambito.launch { engine.sondaRuntime() }
+    try {
+        check(
+            "SS-17a la sonda vieja entra en el proveedor",
+            proveedor.primeraEntrada.await(5, TimeUnit.SECONDS),
+            "entrada=${proveedor.primeraEntrada.count == 0L}"
+        )
+        engine.updateOllamaConfig("http://origen-b.invalid:11434", "modelo-B", WEBHOOK, false)
+        proveedor.liberarPrimera.countDown()
+        runBlocking { withTimeout(5_000) { sonda.join() } }
+        check(
+            "SS-17b un éxito viejo no conecta el runtime nuevo",
+            engine.ollamaConfig.value.hostUrl == "http://origen-b.invalid:11434" &&
+                engine.ollamaConfig.value.modelName == "modelo-B" &&
+                !engine.ollamaConfig.value.isConnected,
+            "host=${engine.ollamaConfig.value.hostUrl} modelo=${engine.ollamaConfig.value.modelName} conectada=${engine.ollamaConfig.value.isConnected}"
+        )
+    } finally {
+        proveedor.liberarPrimera.countDown()
+        if (sonda.isActive) sonda.cancel()
+    }
+
+    val proveedorFallido = ProveedorSondaControlada().apply {
+        resultadoPrimera = Result.failure(IllegalStateException("fallo tardío ficticio"))
+    }
+    val engineFallido = ClawEngine(ollamaClient = proveedorFallido)
+    engineFallido.updateOllamaConfig("http://origen-c.invalid:11434", "modelo-C", WEBHOOK, false)
+    val sondaFallida = ambito.launch { engineFallido.sondaRuntime() }
+    try {
+        check(
+            "SS-17c la segunda sonda vieja entra en el proveedor",
+            proveedorFallido.primeraEntrada.await(5, TimeUnit.SECONDS),
+            "entrada=${proveedorFallido.primeraEntrada.count == 0L}"
+        )
+        engineFallido.updateOllamaConfig("http://origen-d.invalid:11434", "modelo-D", WEBHOOK, false)
+        val resultadoNuevo = runBlocking { engineFallido.sondaRuntime() }
+        check(
+            "SS-17d el runtime nuevo mide su propia conexión",
+            resultadoNuevo?.first == 1,
+            "resultado=$resultadoNuevo"
+        )
+        proveedorFallido.liberarPrimera.countDown()
+        runBlocking { withTimeout(5_000) { sondaFallida.join() } }
+        check(
+            "SS-17e un fallo viejo no desconecta el runtime nuevo",
+            engineFallido.ollamaConfig.value.hostUrl == "http://origen-d.invalid:11434" &&
+                engineFallido.ollamaConfig.value.isConnected,
+            "host=${engineFallido.ollamaConfig.value.hostUrl} conectada=${engineFallido.ollamaConfig.value.isConnected}"
+        )
+    } finally {
+        proveedorFallido.liberarPrimera.countDown()
+        if (sondaFallida.isActive) sondaFallida.cancel()
+    }
 }
 
 /** Espera (sin reloj fijo) a que el motor declare un turno en vuelo. */
@@ -386,6 +551,122 @@ fun main() {
             com.example.clawcode.core.storage.PrefsChatHistoryStore(android.app.Application()).load().isNotEmpty(),
             "quedan=${com.example.clawcode.core.storage.PrefsChatHistoryStore(android.app.Application()).load().size}"
         )
+        println()
+        println("=== SS-13: la API key no cruza de host, proveedor o conversación ===")
+        val store13 = InMemorySesionesChatStore()
+        val engine13 = engineCon(runtime.baseUrl, "modelo-A", store13)
+        val id13 = engine13.sesionActiva.value!!
+        engine13.updateOllamaConfig(
+            runtime.baseUrl, "modelo-A", WEBHOOK, false,
+            com.example.clawcode.data.model.OllamaConfig.PROVEEDOR_OLLAMA, "clave-A-ficticia"
+        )
+        runBlocking { engine13.sendChatMessage("turno del origen A", null, null, null) }
+        val sesionA13 = store13.listar().first { it.id == id13 }
+        check("SS-13a la sesión A recoge el runtime que realmente respondió",
+            sesionA13.hostUrl == runtime.baseUrl && sesionA13.modelo == runtime.modeloServido,
+            "host=${sesionA13.hostUrl} modelo=${sesionA13.modelo}")
+
+        engine13.updateOllamaConfig(runtime.baseUrl, "modelo-A-2", WEBHOOK, false)
+        check("SS-13b cambiar sólo el modelo conserva la clave del mismo origen",
+            engine13.ollamaConfig.value.apiKey == "clave-A-ficticia",
+            "clave=${engine13.ollamaConfig.value.apiKey.ifEmpty { "vacía" }}")
+        val hostB13 = "http://runtime-b.invalid:11434"
+        engine13.updateOllamaConfig(hostB13, "modelo-B", WEBHOOK, false)
+        check("SS-13c cambiar de host sin clave explícita retira la credencial anterior",
+            engine13.ollamaConfig.value.apiKey.isEmpty(),
+            "clave=${engine13.ollamaConfig.value.apiKey.ifEmpty { "vacía" }}")
+        engine13.updateOllamaConfig(
+            hostB13, "modelo-B", WEBHOOK, false,
+            com.example.clawcode.data.model.OllamaConfig.PROVEEDOR_SAGE, "clave-B-ficticia"
+        )
+        engine13.updateOllamaConfig(
+            hostB13, "modelo-B", WEBHOOK, false,
+            com.example.clawcode.data.model.OllamaConfig.PROVEEDOR_OLLAMA, null
+        )
+        check("SS-13d cambiar de proveedor sin clave explícita también la retira",
+            engine13.ollamaConfig.value.apiKey.isEmpty(),
+            "clave=${engine13.ollamaConfig.value.apiKey.ifEmpty { "vacía" }}")
+        engine13.updateOllamaConfig(
+            hostB13, "modelo-B", WEBHOOK, false,
+            com.example.clawcode.data.model.OllamaConfig.PROVEEDOR_OLLAMA, "clave-B-ficticia"
+        )
+        val cambioAB13 = engine13.nuevaSesion()
+        val abrioA13 = engine13.abrirSesion(id13)
+        check("SS-13e abrir la sesión A no reenvía la clave de B al host de A",
+            cambioAB13 && abrioA13 && engine13.ollamaConfig.value.hostUrl == runtime.baseUrl &&
+                engine13.ollamaConfig.value.apiKey.isEmpty(),
+            "host=${engine13.ollamaConfig.value.hostUrl} clave=${engine13.ollamaConfig.value.apiKey.ifEmpty { "vacía" }}")
+
+        println()
+        println("=== SS-14: un turno fallido no reescribe el runtime de la sesión ===")
+        val runtime14 = RuntimeFalso("modelo-estable:3")
+        val store14 = InMemorySesionesChatStore()
+        val engine14 = engineCon(runtime14.baseUrl, "modelo-estable:3", store14)
+        val id14 = engine14.sesionActiva.value!!
+        runBlocking { engine14.sendChatMessage("turno servido antes de la caída", null, null, null) }
+        val antes14 = store14.listar().first { it.id == id14 }
+        val hostMuerto14 = runtime14.baseUrl
+        runtime14.stop()
+        engine14.updateOllamaConfig(
+            hostMuerto14, "modelo-caido", WEBHOOK, false,
+            com.example.clawcode.data.model.OllamaConfig.PROVEEDOR_SAGE, null
+        )
+        runBlocking { engine14.sendChatMessage("turno que debe fallar", null, null, null) }
+        val despues14 = store14.listar().first { it.id == id14 }
+        check("SS-14a el fallo conserva modelo, host y proveedor del último turno servido",
+            despues14.modelo == antes14.modelo && despues14.hostUrl == antes14.hostUrl &&
+                despues14.proveedor == antes14.proveedor,
+            "antes=${antes14.modelo}|${antes14.hostUrl}|${antes14.proveedor} " +
+                "después=${despues14.modelo}|${despues14.hostUrl}|${despues14.proveedor}")
+        check("SS-14b la configuración global caída no se sustituye por la sesión anterior",
+            engine14.ollamaConfig.value.hostUrl == hostMuerto14 &&
+                engine14.ollamaConfig.value.modelName == "modelo-caido" &&
+                engine14.ollamaConfig.value.proveedor == com.example.clawcode.data.model.OllamaConfig.PROVEEDOR_SAGE,
+            "host=${engine14.ollamaConfig.value.hostUrl} modelo=${engine14.ollamaConfig.value.modelName}")
+        check("SS-14c el chat declara el fallo y no vende una respuesta del modelo",
+            turnoJarvis(engine14).contains("[Runtime local sin respuesta]") &&
+                !engine14.ollamaConfig.value.isConnected,
+            turnoJarvis(engine14).take(160))
+
+        println()
+        println("=== SS-15: la auto-resolución fija el modelo servido y sus métricas ===")
+        runtime.modeloServido = "modelo-resuelto:1"
+        runtime.modeloRechazado = "modelo-inexistente:0"
+        val store15 = InMemorySesionesChatStore()
+        val configStore15 = InMemoryOllamaConfigStore()
+        val engine15 = ClawEngine(configStore = configStore15, sesionesStore = store15)
+        engine15.updateOllamaConfig(runtime.baseUrl, "modelo-inexistente:0", WEBHOOK, false)
+        val promptsAntes15 = runtime.prompts.size
+        runBlocking { engine15.sendChatMessage("resuelve el modelo una vez", null, null, null) }
+        val prompts15 = runtime.prompts.drop(promptsAntes15)
+        check("SS-15a el motor reintenta exactamente una vez con el modelo disponible",
+            prompts15.size == 2 && prompts15[0].contains("\"model\":\"modelo-inexistente:0\"") &&
+                prompts15[1].contains("\"model\":\"modelo-resuelto:1\""),
+            "peticiones=${prompts15.size} modelos=${prompts15.map { it.substringAfter("\"model\":\"").substringBefore('"') }}")
+        check("SS-15b la configuración y el disco recuerdan el modelo resuelto",
+            engine15.ollamaConfig.value.modelName == "modelo-resuelto:1" &&
+                configStore15.load()?.modelName == "modelo-resuelto:1",
+            "memoria=${engine15.ollamaConfig.value.modelName} disco=${configStore15.load()?.modelName}")
+        check("SS-15c el runtime queda conectado y conserva los tokens/s del reintento",
+            engine15.ollamaConfig.value.isConnected && engine15.hardwareTelemetry.value.tokensPerSecond == 40f,
+            "conectada=${engine15.ollamaConfig.value.isConnected} tps=${engine15.hardwareTelemetry.value.tokensPerSecond}")
+        val sesion15 = store15.listar().first { it.id == engine15.sesionActiva.value }
+        check("SS-15d la sesión guarda el modelo que respondió, no el inexistente",
+            sesion15.modelo == "modelo-resuelto:1" && sesion15.hostUrl == runtime.baseUrl,
+            "modelo=${sesion15.modelo} host=${sesion15.hostUrl}")
+        check("SS-15e el éxito del reintento no deja un log falso de reserva",
+            engine15.consoleLogs.value.none { it.message.contains("[MODEL_INFERENCE_FALLBACK]") },
+            "fallbacks=${engine15.consoleLogs.value.count { it.message.contains("[MODEL_INFERENCE_FALLBACK]") }}")
+        runtime.modeloRechazado = null
+
+        println()
+        println("=== SS-16: la sonda no filtra credenciales a un host aún no guardado ===")
+        verificarSondaCredenciales()
+
+        println()
+        println("=== SS-17: una sonda tardía no sobrescribe el runtime actual ===")
+        verificarSondaTardia()
+
         android.content.FakePrefsDisk.reset()
     } finally {
         runtime.stop()

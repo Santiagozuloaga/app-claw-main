@@ -4,6 +4,7 @@ import com.example.clawcode.engine.OllamaChatMessage
 import com.example.clawcode.engine.OllamaChatRequest
 import com.example.clawcode.engine.OpenAiCompatibleClient
 import com.example.clawcode.engine.ProveedorInferencia
+import com.example.clawcode.engine.mismoOrigenHttp
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
@@ -184,6 +185,44 @@ fun main() {
         )
 
         println()
+        println("--- una clave pertenece al origen HTTP que la creó ---")
+        val ajeno = ServidorFalso()
+        ajeno.cuerpoModelos = """{"object":"list","data":[{"id":"modelo-ajeno"}]}"""
+        ajeno.start()
+        try {
+            val limitado = OpenAiCompatibleClient(apiKey = "clave-origen", apiKeyHostUrl = srv.url())
+            srv.cuerpoModelos = """{"object":"list","data":[{"id":"modelo-origen"}]}"""
+            runBlocking { limitado.listCompletionModels(srv.url()) }
+            check(
+                "OP-10c el catálogo del origen sí recibe su clave",
+                srv.ultimaAuthorization == "Bearer clave-origen",
+                "${srv.ultimaAuthorization}"
+            )
+            runBlocking { limitado.listCompletionModels(ajeno.url()) }
+            check(
+                "OP-10d el catálogo de otro origen no recibe esa clave",
+                ajeno.ultimaAuthorization == null,
+                "${ajeno.ultimaAuthorization}"
+            )
+            runBlocking { limitado.chat(peticion("hola").copy(hostUrl = ajeno.url())) }
+            check(
+                "OP-10e el chat de otro origen tampoco recibe esa clave",
+                ajeno.ultimaAuthorization == null,
+                "${ajeno.ultimaAuthorization}"
+            )
+            check(
+                "OP-10f la igualdad de origen normaliza esquema, mayúsculas y puerto por defecto",
+                mismoOrigenHttp("HTTP://EXAMPLE.COM:80/runtime", "http://example.com") &&
+                    mismoOrigenHttp("https://example.com:443", "HTTPS://EXAMPLE.COM/") &&
+                    !mismoOrigenHttp("http://example.com:0", "http://example.com") &&
+                    !mismoOrigenHttp("https://example.com", "http://example.com"),
+                "normalización y rechazo de origen inválido comprobados"
+            )
+        } finally {
+            ajeno.stop()
+        }
+
+        println()
         println("--- errores que no se disfrazan de éxito ---")
         srv.codigoChat = 401
         srv.cuerpoChat = "{\"error\":{\"message\":\"invalid api key\"}}"
@@ -314,6 +353,15 @@ fun main() {
                 "OP-25 con la clave nueva se construyó otro cliente (no reutilizó el viejo)",
                 srv.ultimaAuthorization == "Bearer clave-nueva",
                 "${srv.ultimaAuthorization}"
+            )
+            val hostEquivalente = srv.url().replace("http://", "HTTP://") + "/"
+            check(
+                "OP-25b cambiar sólo la representación del mismo origen conserva la clave",
+                engine.updateOllamaConfig(
+                    hostEquivalente, "gpt-4o-mini", "https://api.openclaw.io/v1/whatsapp/webhook",
+                    false, com.example.clawcode.data.model.OllamaConfig.PROVEEDOR_OPENAI, null
+                ) && engine.ollamaConfig.value.apiKey == "clave-nueva",
+                "host=${engine.ollamaConfig.value.hostUrl} clave=${engine.ollamaConfig.value.apiKey.ifEmpty { "vacía" }}"
             )
 
             // Un proveedor inexistente no puede guardarse: la UI necesita poder decir "no se guardó".

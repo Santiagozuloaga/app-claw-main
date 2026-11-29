@@ -2,6 +2,7 @@ package verify
 
 import android.content.Context
 import com.example.clawcode.core.storage.InMemoryOllamaConfigStore
+import com.example.clawcode.core.storage.InMemorySesionesChatStore
 import com.example.clawcode.engine.ClawEngine
 import com.example.clawcode.engine.MobileActionEngine
 import com.sun.net.httpserver.HttpExchange
@@ -9,6 +10,11 @@ import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.util.Collections
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Cuando una acción del SO tenía éxito, `sendChatMessage()` respondía con una plantilla fija
@@ -53,8 +59,8 @@ private class RecordingOllama {
     }
 }
 
-private fun engineFor(host: String): ClawEngine {
-    val engine = ClawEngine(configStore = InMemoryOllamaConfigStore())
+private fun engineFor(host: String, sesiones: InMemorySesionesChatStore? = null): ClawEngine {
+    val engine = ClawEngine(configStore = InMemoryOllamaConfigStore(), sesionesStore = sesiones)
     engine.updateOllamaConfig(host, MODEL, WEBHOOK, false)
     return engine
 }
@@ -62,10 +68,16 @@ private fun engineFor(host: String): ClawEngine {
 private fun jarvisTurn(engine: ClawEngine) =
     engine.chatMessages.value.lastOrNull { it.sender == "JARVIS" }
 
+private fun contenidosDeUsuario(payload: String): List<String> =
+    Json.parseToJsonElement(payload).jsonObject.getValue("messages").jsonArray
+        .filter { it.jsonObject.getValue("role").jsonPrimitive.content == "user" }
+        .map { it.jsonObject.getValue("content").jsonPrimitive.contentOrNull.orEmpty() }
+
 fun main() {
     println("=== AR-1: acción del SO exitosa -> el modelo SÍ ve el turno ===")
     val fake = RecordingOllama()
-    val engine = engineFor(fake.baseUrl)
+    val sesiones = InMemorySesionesChatStore()
+    val engine = engineFor(fake.baseUrl, sesiones)
     runBlocking {
         engine.sendChatMessage("EXECUTA: calendario", null, null, MobileActionEngine(Context()))
     }
@@ -78,6 +90,10 @@ fun main() {
     check("el prompt lleva el resultado MEDIDO del sistema",
         prompt.contains("Intent resuelta: abrir_app") && prompt.contains("Resultado devuelto por el sistema"),
         prompt.take(120))
+    val usuarios = contenidosDeUsuario(prompt)
+    check("AR-1b el turno actual aparece una sola vez en el historial enviado",
+        usuarios.size == 1 && usuarios.single().startsWith("EXECUTA: calendario"),
+        "usuarios=$usuarios")
 
     val reply = jarvisTurn(engine)?.text.orEmpty()
     check("la cabecera con el hecho medido se conserva (no se pierde funcionalidad)",
@@ -92,6 +108,12 @@ fun main() {
     check("la consola etiqueta el turno como acción, no como texto inventado",
         console.contains("Turno con acción 'abrir_app'") &&
                 console.contains("[MODEL_RESPONSE_GENERATED]"), "chars=${console.length}")
+    val sesion = sesiones.listar().firstOrNull { it.id == engine.sesionActiva.value }
+    check("AR-1c la sesión guarda el modelo que el runtime sirvió",
+        sesion?.modelo == MODEL, "modelo=${sesion?.modelo}")
+    check("AR-1d una inferencia exitosa no deja un log falso de fallback",
+        console.contains("[MODEL_INFERENCE_FALLBACK]").not(),
+        console.takeLast(400))
 
     fake.stop()
 
@@ -198,33 +220,17 @@ fun main() {
     mcpLiveFake.stop()
 
     println()
-    println("=== AR-5: MobileActionEngine ya no informa éxito simulado (invariante sobre la fuente) ===")
-    val candidatePaths = listOf(
-        // Dos layouts posibles: el arnés versionado dentro del repo y la copia de trabajo en la
-        // raiz del espacio. Probar los dos evita que un "FAIL" signifique en realidad "mal situado".
-        "../../app/src/main/java/com/example/clawcode/engine/MobileActionEngine.kt",
-        "../app-claw-main/app/src/main/java/com/example/clawcode/engine/MobileActionEngine.kt"
-    )
-    val engineFile = candidatePaths.map { java.io.File(it) }.firstOrNull { it.isFile }
-    check("se puede leer el fichero real de la app", engineFile != null, candidatePaths.joinToString(" "))
-    if (engineFile != null) {
-        val src = engineFile.readText()
-        // Se comprueba sólo el código: los comentarios explican qué se quitó y por eso citan el
-        // texto inventado que ya no aparece en ninguna rama ejecutable.
-        val codeOnly = src.lines().joinToString("\n") { it.substringBefore("//") }
-        val elseBranch = run {
-            val from = codeOnly.indexOf("else -> {")
-            if (from < 0) "" else codeOnly.substring(from, minOf(from + 700, codeOnly.length))
-        }
-        check("el fallback sin Intent ya no finge una ejecución",
-            !codeOnly.contains("Simulated execution") && !elseBranch.contains("Pair(true,"),
-            "else-> ${elseBranch.take(60)}")
-        check("el fallback devuelve false y lo dice en el mensaje",
-            elseBranch.contains("Pair(") && elseBranch.contains("false,") &&
-                codeOnly.contains("no se ejecutó nada en el dispositivo"), elseBranch.take(220))
-        check("OCR no afirma un motor activo sin imagen procesada",
-            !codeOnly.contains("OCR Vision text engine active"), "sin resultados inventados")
-    }
+    println("=== AR-5: el stub conserva los fallos honestos del motor real ===")
+    val mobile = MobileActionEngine(Context())
+    val (okSinIntent, mensajeSinIntent) = mobile.executeActionIntent("accion_inexistente_QA", emptyMap())
+    check("AR-5a el stub no finge éxito para una acción sin Intent",
+        !okSinIntent && mensajeSinIntent.contains("no se ejecutó nada en el dispositivo"),
+        "ok=$okSinIntent mensaje=${mensajeSinIntent.take(140)}")
+    val (okOcr, mensajeOcr) = mobile.executeActionIntent("scan_image_ocr", emptyMap())
+    check("AR-5b OCR sin imagen devuelve false y no inventa texto reconocido",
+        !okOcr && mensajeOcr.contains("Ninguna imagen llegó a OCR") &&
+            !mensajeOcr.contains("OCR Vision text engine active"),
+        "ok=$okOcr mensaje=${mensajeOcr.take(140)}")
 
     println()
     println("=== AR-6: la demo de WhatsApp no anuncia envíos ni modelos inexistentes ===")
@@ -266,4 +272,5 @@ fun main() {
 
     println()
     println(if (failures == 0) "RESULTADO ACCION-TURNO: 0 FAIL" else "RESULTADO ACCION-TURNO: $failures FAIL")
+    if (failures != 0) kotlin.system.exitProcess(1)
 }

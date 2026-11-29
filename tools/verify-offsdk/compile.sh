@@ -38,6 +38,9 @@ SRC=(
   "$APP/core/WidgetEventBridge.kt"
   "$APP/core/model/ModelDescriptor.kt"
   "$APP/core/model/QwenModelBridgeService.kt"
+  "$APP/core/config/ModelRuntimeConfig.kt"
+  "$APP/core/manifest/ManifestParser.kt"
+  "$APP/core/repository/ModelRepository.kt"
   "$APP/core/integrity/Sha256Verifier.kt"
   "$APP/core/download/ModelDownloadManager.kt"
   "$APP/core/storage/ModelStorage.kt"
@@ -62,6 +65,8 @@ SRC=(
   # El adaptador real de la bóveda es Room y no compila fuera del SDK; aquí entra su stub.
   "$V/stub/MemoryStorePara.kt"
   "$V/stub/AndroidOs.kt"
+  "$V/stub/AndroidSystemOs.kt"
+  "$V/stub/Json.kt"
   "$V/stub/AndroidxLifecycle.kt"
   "$V/stub/HardwareTelemetryUtils.kt"
   # Bitmap funcional: la ruta de la cámara (ClawViewModel.recibirCapturaDeCamara) escribe PNGs de
@@ -71,6 +76,7 @@ SRC=(
   "$APP/service/AnunciadorAccesibilidad.kt"
 
   "$V/stub/MobileActionEngine.kt"
+  "$V/RuntimeLocal.kt"
   "$V/VerifyMain.kt"
   "$V/VerifyE2E.kt"
   "$V/VerifyQwenBridge.kt"
@@ -86,6 +92,8 @@ SRC=(
   "$V/VerifyDiagCommands.kt"
   "$V/VerifyChatLoading.kt"
   "$V/VerifyContextBudget.kt"
+  # Baseline y regresión de rendimiento del turno: proveedor falso, sin Ollama ni teléfono.
+  "$V/VerifyOptimization.kt"
   "$V/VerifyAsyncLoop.kt"
   "$V/VerifyActionResult.kt"
   # Arnés de la captura de cámara real (tarea #58): ejecuta ClawViewModel.recibirCapturaDeCamara
@@ -97,6 +105,7 @@ SRC=(
   "$V/VerifyStreaming.kt"
   "$V/VerifySystemMonitor.kt"
   "$V/VerifyDownload.kt"
+  "$V/VerifyManifest.kt"
   "$V/VerifyChatHistory.kt"
   # D9: conversaciones múltiples con historial y modelo por sesión, y migración del hilo único.
   "$V/VerifySesiones.kt"

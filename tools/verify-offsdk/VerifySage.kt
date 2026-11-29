@@ -1,6 +1,7 @@
 package verify
 
 import com.example.clawcode.core.storage.InMemoryOllamaConfigStore
+import com.example.clawcode.core.storage.InMemorySesionesChatStore
 import com.example.clawcode.data.model.OllamaConfig
 import com.example.clawcode.engine.ClawEngine
 import com.example.clawcode.engine.OllamaChatMessage
@@ -105,6 +106,7 @@ fun main() {
         val reply = ok.getOrNull()
         check("SG-1 un turno correcto devuelve el contenido de SAGE", reply?.text == "Hola desde SAGE", reply?.text ?: "${ok.exceptionOrNull()?.message}")
         check("SG-2 el modelo informado es el que respondió de verdad (proveedor/modelo)", reply?.model == "ollama/qwen2.5:1.5b", reply?.model ?: "null")
+        check("SG-2b el selector persistible es sólo el proveedor real", reply?.modelSelector == "ollama", reply?.modelSelector ?: "null")
         check("SG-3 onToken recibe el texto entero una sola vez (SAGE no hace stream)", trozos == listOf("Hola desde SAGE"), "$trozos")
 
         val cuerpo = runCatching { Json.parseToJsonElement(srv.ultimoCuerpo).jsonObject }.getOrNull()
@@ -214,6 +216,29 @@ fun main() {
                 OllamaConfig.etiquetaProveedor("grok-local") == "grok-local",
             OllamaConfig.PROVEEDORES.joinToString { OllamaConfig.etiquetaProveedor(it) }
         )
+
+        println()
+        println("=== SG-26: la sesión guarda el proveedor real de SAGE y lo restaura ===")
+        srv.modoChat = "desvio"
+        val configSage = InMemoryOllamaConfigStore()
+        val sesionesSage = InMemorySesionesChatStore()
+        val engineSage = ClawEngine(configStore = configSage, sesionesStore = sesionesSage)
+        engineSage.updateOllamaConfig(srv.url(), "grok", WEBHOOK, false, OllamaConfig.PROVEEDOR_SAGE, null)
+        runBlocking { engineSage.sendChatMessage("turno con desvío de SAGE", null, null, null) }
+        val sesionSage = sesionesSage.listar().first { it.id == engineSage.sesionActiva.value }
+        check("SG-26a guarda 'gemini', no la etiqueta visible 'gemini/gemini-2.0-flash'",
+            sesionSage.modelo == "gemini" && sesionSage.hostUrl == srv.url() && sesionSage.proveedor == "sage",
+            "${sesionSage.modelo} | ${sesionSage.hostUrl} | ${sesionSage.proveedor}")
+        val restaurado = ClawEngine(configStore = configSage, sesionesStore = sesionesSage)
+        check("SG-26b al reiniciar restaura host, proveedor y selector de la sesión",
+            restaurado.ollamaConfig.value.hostUrl == srv.url() &&
+                restaurado.ollamaConfig.value.proveedor == OllamaConfig.PROVEEDOR_SAGE &&
+                restaurado.ollamaConfig.value.modelName == "gemini",
+            "${restaurado.ollamaConfig.value.hostUrl} | ${restaurado.ollamaConfig.value.proveedor} | ${restaurado.ollamaConfig.value.modelName}")
+        srv.modoChat = "ok"
+        runBlocking { restaurado.sendChatMessage("segundo turno restaurado", null, null, null) }
+        val proveedorEnviado = runCatching { Json.parseToJsonElement(srv.ultimoCuerpo).jsonObject["provider"]?.jsonPrimitive?.content }.getOrNull()
+        check("SG-26c el siguiente turno usa el proveedor restaurado", proveedorEnviado == "gemini", "provider=$proveedorEnviado")
     } finally {
         srv.stop()
     }

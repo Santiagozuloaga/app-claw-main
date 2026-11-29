@@ -1,9 +1,9 @@
 # Compilar y probar CLAW Android en esta máquina
 
-Estado comprobado el **2026-11-26**: el toolchain Android está instalado, el wrapper está versionado y
+Estado comprobado el **2026-11-28**: el toolchain Android está instalado, el wrapper está versionado y
 `:app:assembleDebug` terminó con `BUILD SUCCESSFUL`. El APK resultado se compiló con JDK 17 y SDK 35.
-Esto **no** sustituye la verificación visual ni conductual en el teléfono: #15, #31 y #59 siguen
-pendientes de dispositivo.
+Esto **no** sustituye la verificación visual ni conductual en el teléfono: #15, #31, #57 y #59
+siguen pendientes de dispositivo.
 
 ## Toolchain instalado
 
@@ -14,7 +14,7 @@ pendientes de dispositivo.
 | Gradle | `gradle/wrapper/gradle-wrapper.properties` | 8.11.1 |
 | Kotlin de la app | `gradle/libs.versions.toml` | 2.0.21 |
 | Kotlin CLI del IDE | `IntelliJ IDEA 2026.1.3/plugins/Kotlin/kotlinc` | 2.3.10, sólo para `tools/verify-offsdk` |
-| Ollama en el PC | `http://127.0.0.1:11434` | 0.34.4; modelos locales medidos por `/api/tags` |
+| Ollama en el PC | `http://127.0.0.1:11434` | 0.34.4; apagado en la ronda de optimización |
 
 `local.properties` apunta al SDK anterior. Java 8 sigue en el `PATH` general de la máquina: para
 compilar hay que fijar `JAVA_HOME` explícitamente, como en el comando de abajo.
@@ -36,12 +36,14 @@ BUILD SUCCESSFUL
 app/build/outputs/apk/debug/app-debug.apk
 ```
 
-APK del 2026-11-26 (ronda final, incluye motor, puente Qwen, `ModelManagerScreen` y el ejecutor de
-tareas): **29.868.579 bytes**;
-SHA-256 `197095f8f139d161d265e340210949f870d4ae63f46b1e9ac7f34c60711c324e`
-(`BUILD SUCCESSFUL in 3m 23s`).
-APK intermedios de la misma ronda: 29.866.133 bytes (`f07f7de3…`, antes del ejecutor) y
-29.290.400 bytes (`12f44df9…`, ronda anterior).
+APK final del cierre del 2026-11-28: **29.869.301 bytes**, generado a las
+**20:55:54 (-05:00)**; SHA-256
+`c789af2f16d67c32ccad89b47ae4960551670f1d85d0a4882dd467a139356adc`.
+La compilación terminó con `BUILD SUCCESSFUL in 11m 30s`: **36 tareas accionables**, 5 ejecutadas
+y 31 actualizadas. Este log incremental no emitió avisos. Ningún fichero de `app/src/main` es más
+reciente que el APK, así que el artefacto cubre el aislamiento de runtime de Qwen, la negociación y
+relevo de descargas, el motor, streaming y Compose. Log:
+`C:/Users/Admin/AppData/Local/Temp/claw-build-final-20261128.log`.
 
 ## Verificación off-SDK
 
@@ -55,11 +57,17 @@ bash compile.sh
 bash run.sh verify.VerifyStreamingKt
 bash run.sh verify.VerifyConnectorsKt
 bash run.sh verify.VerificarMotorKt
+bash run.sh verify.VerifyOptimizationKt
+bash run.sh verify.VerifyPersistenceKt
+bash run.sh verify.VerifyQwenBridgeKt
 ```
 
-La suite completa comprende **39 arneses** (38 con aserciones + `VerifyTelemetryLog`, que sólo
-imprime un diagnóstico). El total de asserts y el resultado de la última corrida quedan
-registrados en `docs/BITACORA_2026-11-11.md`; no se sustituye por una cifra heredada.
+La compilación general comprende **41 arneses** (40 con aserciones + `VerifyTelemetryLog`, que sólo
+imprime un diagnóstico). `VerifyMobileActionReal` se compila aparte y ejecuta el motor de acciones
+real. Con Ollama apagado, las secciones live imprimen `SKIP` y terminan con código 0; las pruebas
+deterministas continúan ejecutándose. `RuntimeLocal.kt` sólo sondea loopback por defecto y nunca
+arranca Ollama. El total de asserts y el resultado de la última corrida quedan registrados en
+`docs/BITACORA_2026-11-11.md`; no se sustituye por una cifra heredada.
 
 ## Teléfono por USB y túnel adb
 

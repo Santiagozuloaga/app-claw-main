@@ -32,11 +32,13 @@ class MobileActionEngine(private val context: Context) {
     ): Pair<Boolean, String> =
         when {
             actionName.isBlank() -> false to "stub"
+            actionName == "abrir_app" ->
+                true to "Intent resuelta: abrir_app. Aplicación '${params["app"]}' lanzada por el stub."
             actionName == "scan_image_ocr" ->
                 false to "Ninguna imagen llegó a OCR en esta ruta: no hay texto reconocido que informar."
             actionName == "falta_datos" ->
                 false to "No se ejecutó '${params["accion"]}': falta ${params["falta"]}. La app no rellena ese dato por su cuenta."
-            else -> true to "Intent resuelta: $actionName (${params["app"] ?: "-"})"
+            else -> false to "Ningún Intent mapeado para la acción '$actionName': no se ejecutó nada en el dispositivo."
         }
 
     // Mismo contrato que la clase real: speak() informa si encoló, y se puede consultar qué voz

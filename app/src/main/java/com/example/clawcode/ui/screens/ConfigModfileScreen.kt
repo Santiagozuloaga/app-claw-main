@@ -12,7 +12,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -224,15 +223,7 @@ fun ConfigModfileScreen(viewModel: ClawViewModel) {
                     selectedTabIndex = selectedCategoryIndex,
                     containerColor = DarkSurface,
                     contentColor = NeonEmerald,
-                    edgePadding = 12.dp,
-                    indicator = { tabPositions ->
-                        if (selectedCategoryIndex < tabPositions.size) {
-                            TabRowDefaults.Indicator(
-                                Modifier.tabIndicatorOffset(tabPositions[selectedCategoryIndex]),
-                                color = NeonEmerald
-                            )
-                        }
-                    }
+                    edgePadding = 12.dp
                 ) {
                     categories.forEachIndexed { index, title ->
                         Tab(

@@ -33,15 +33,19 @@ private fun prompt(engine: ClawEngine, text: String) =
 private fun promptCon(engine: ClawEngine, text: String) =
     runBlocking { engine.sendConsolePrompt(text, MobileActionEngine(Context())) }
 
-private fun engineAt(host: String): ClawEngine {
+private fun engineAt(host: String, model: String = "qwen2.5:0.5b"): ClawEngine {
     val e = ClawEngine(configStore = InMemoryOllamaConfigStore())
-    e.updateOllamaConfig(host, "qwen2.5:0.5b", WEBHOOK, false)
+    e.updateOllamaConfig(host, model, WEBHOOK, false)
     return e
 }
 
 fun main() {
+    val liveModel = runBlocking { primerModeloLocal() }
+    val live = engineAt("http://127.0.0.1:11434", liveModel ?: "qwen2.5:0.5b")
     println("=== DC-1: /diag con el runtime vivo -> medidas reales, sin 'PASSED' inventado ===")
-    val live = engineAt("http://127.0.0.1:11434")
+    if (liveModel == null) {
+        omitirLive("DC-1", "sin Ollama real en 127.0.0.1:11434")
+    } else {
     prompt(live, "/diag run")
     val diag = lastReply(live, "[DIAGNOSTIC SUITE RUNNER]")
     println("    ---- informe ----")
@@ -53,15 +57,16 @@ fun main() {
         Regex("\\(\\d+ ms medidos\\)").containsMatchIn(diag),
         Regex("\\(\\d+ ms medidos\\)").find(diag)?.value ?: "sin ms")
     check("lista los modelos que el servidor realmente sirve",
-        diag.contains("qwen2.5:0.5b"), "modelo real presente")
+        diag.contains(liveModel), "modelo real presente")
     check("confirma el modelo configurado como disponible",
-        diag.contains("Modelo configurado 'qwen2.5:0.5b': disponible"), "resolución real")
+        diag.contains("Modelo configurado '$liveModel': disponible"), "resolución real")
     check("ya no finge un acelerador NPU",
         !diag.contains("PASSED (0.42s)") && !diag.contains("NPU LiteRT Acceleration"), "sin 0.42s")
     check("ya no jura '0 Fatal Crashes' sin haber medido nada",
         !diag.contains("0 Fatal Crashes"), "sin veredicto inventado")
     check("el veredicto sale de la medición",
         diag.contains("puede invocar inferencia REAL"), "overall medido")
+    }
 
     println()
     println("=== DC-2: /diag con el runtime caído -> lo dice, no aprueba en falso ===")
@@ -79,28 +84,32 @@ fun main() {
 
     println()
     println("=== DC-3: /sys status reporta el motor REAL, no LiteRT ===")
-    val liveStatus = engineAt("http://127.0.0.1:11434")
-    runBlocking {
-        liveStatus.sendChatMessage("Di la palabra DIAG3 y nada mas.", null, null, MobileActionEngine(Context()))
+    if (liveModel == null) {
+        omitirLive("DC-3", "sin Ollama real en 127.0.0.1:11434")
+    } else {
+        val liveStatus = engineAt("http://127.0.0.1:11434", liveModel)
+        runBlocking {
+            liveStatus.sendChatMessage("Di la palabra DIAG3 y nada mas.", null, null, MobileActionEngine(Context()))
+        }
+        check("un turno real deja el runtime como conectado",
+            liveStatus.ollamaConfig.value.isConnected, "isConnected tras inferencia real")
+        prompt(liveStatus, "/sys status")
+        val status = lastReply(liveStatus, "[DIAGNOSTIC REPORT]")
+        println("    ${status.replace("\n", " | ").take(320)}")
+        check("/sys status llega a la rama de estado (antes caía en telemetría)",
+            status.isNotBlank(), "ruta arreglada")
+        check("nombra el modelo y host que de verdad se usan",
+            status.contains(liveModel) && status.contains("127.0.0.1:11434"), "motor real")
+        check("no afirma que LiteRT/NPU está en el dispositivo",
+            !status.contains("100% On-Device") && !status.contains("LiteRT (100%"), "sin mentira de motor")
+        // '%.2f' usa el locale por defecto (coma decimal en este JVM): se compara con el mismo
+        // formateador que usa la app, no con un literal '23.45'.
+        val expectedTps = "%.2f".format(liveStatus.hardwareTelemetry.value.tokensPerSecond)
+        check("el throughput listado es el medido por la inferencia",
+            status.contains("Throughput medido: $expectedTps t/s") &&
+                    liveStatus.hardwareTelemetry.value.tokensPerSecond > 0f,
+            "tps=$expectedTps")
     }
-    check("un turno real deja el runtime como conectado",
-        liveStatus.ollamaConfig.value.isConnected, "isConnected tras inferencia real")
-    prompt(liveStatus, "/sys status")
-    val status = lastReply(liveStatus, "[DIAGNOSTIC REPORT]")
-    println("    ${status.replace("\n", " | ").take(320)}")
-    check("/sys status llega a la rama de estado (antes caía en telemetría)",
-        status.isNotBlank(), "ruta arreglada")
-    check("nombra el modelo y host que de verdad se usan",
-        status.contains("qwen2.5:0.5b") && status.contains("127.0.0.1:11434"), "motor real")
-    check("no afirma que LiteRT/NPU está en el dispositivo",
-        !status.contains("100% On-Device") && !status.contains("LiteRT (100%"), "sin mentira de motor")
-    // '%.2f' usa el locale por defecto (coma decimal en este JVM): se compara con el mismo
-    // formateador que usa la app, no con un literal '23.45'.
-    val expectedTps = "%.2f".format(liveStatus.hardwareTelemetry.value.tokensPerSecond)
-    check("el throughput listado es el medido por la inferencia",
-        status.contains("Throughput medido: $expectedTps t/s") &&
-                liveStatus.hardwareTelemetry.value.tokensPerSecond > 0f,
-        "tps=$expectedTps")
 
     println()
     println("=== DC-4: la funcionalidad de la consola se conserva ===")
@@ -213,54 +222,62 @@ fun main() {
         modelReport.contains("esta build no carga LiteRT/GGUF"), modelReport.replace("\n", " ").take(150))
 
     // La línea de enrutado se emite en el turno de chat, no en la consola de comandos.
-    val routed = engineAt("http://127.0.0.1:11434")
-    runBlocking { routed.sendChatMessage("explícame qué eres", null, null, MobileActionEngine(Context())) }
-    val routerLine = routed.consoleLogs.value
-        .lastOrNull { it.message.startsWith("[MODEL_INFERENCE_ROUTING]") }?.message.orEmpty()
-    check("la ruta del turno existe y apunta al host real",
-        routerLine.contains("http://127.0.0.1:11434"), routerLine.take(160))
-    check("el enrutado ya no manda el turno a un 'Modelo GGUF' que no se puede cargar",
-        !routerLine.contains("Modelo GGUF") && !routerLine.contains("LiteRT\""), routerLine.take(160))
+    if (liveModel == null) {
+        omitirLive("DC-7-live", "sin Ollama real en 127.0.0.1:11434")
+    } else {
+        val routed = engineAt("http://127.0.0.1:11434", liveModel)
+        runBlocking { routed.sendChatMessage("explícame qué eres", null, null, MobileActionEngine(Context())) }
+        val routerLine = routed.consoleLogs.value
+            .lastOrNull { it.message.startsWith("[MODEL_INFERENCE_ROUTING]") }?.message.orEmpty()
+        check("la ruta del turno existe y apunta al host real",
+            routerLine.contains("http://127.0.0.1:11434"), routerLine.take(160))
+        check("el enrutado ya no manda el turno a un 'Modelo GGUF' que no se puede cargar",
+            !routerLine.contains("Modelo GGUF") && !routerLine.contains("LiteRT\""), routerLine.take(160))
 
-    val withAction = engineAt("http://127.0.0.1:11434")
-    runBlocking { withAction.sendChatMessage("abre la linterna", null, null, MobileActionEngine(Context())) }
-    val resolverLines = withAction.consoleLogs.value.count { it.sender == "INTENT_RESOLVER" }
-    check("el turno sigue dejando UNA línea de resolución de intención (no se perdió el trazo)",
-        resolverLines == 1, "líneas=$resolverLines")
-    check("el enrutado no interpola la etiqueta inventada del modfile",
-        !routerLine.contains("CLAW Standard") && !routerLine.contains("Qwen 3.5 4-bit"),
-        routerLine.take(160))
+        val withAction = engineAt("http://127.0.0.1:11434", liveModel)
+        runBlocking { withAction.sendChatMessage("abre la linterna", null, null, MobileActionEngine(Context())) }
+        val resolverLines = withAction.consoleLogs.value.count { it.sender == "INTENT_RESOLVER" }
+        check("el turno sigue dejando UNA línea de resolución de intención (no se perdió el trazo)",
+            resolverLines == 1, "líneas=$resolverLines")
+        check("el enrutado no interpola la etiqueta inventada del modfile",
+            !routerLine.contains("CLAW Standard") && !routerLine.contains("Qwen 3.5 4-bit"),
+            routerLine.take(160))
+    }
 
     println()
     println("=== DC-8: el chat produce texto GENERADO por el modelo real, no una plantilla ===")
-    val real = engineAt("http://127.0.0.1:11434")
-    val echoToken = "ZEBRA-4242"
-    runBlocking {
-        real.sendChatMessage("Repite exactamente esta palabra y nada más: $echoToken", null, null, MobileActionEngine(Context()))
-    }
-    val echoReply = real.chatMessages.value.lastOrNull { it.sender == "JARVIS" }?.text.orEmpty()
-    check("el turno real no cae en la reserva estática",
-        echoReply.isNotBlank() && !echoReply.contains("NO se procesó con ningún modelo") &&
-                !echoReply.contains("[Runtime local sin respuesta]"), echoReply.take(120))
-    check("el modelo obedeció una instrucción nueva (no es texto escrito por nosotros)",
-        echoReply.uppercase().contains(echoToken), "esperado=$echoToken -> ${echoReply.take(100)}")
-    check("la respuesta no es la plantilla del turno con acción del SO",
-        !echoReply.startsWith("Acción ejecutada en el dispositivo") &&
-                !echoReply.startsWith("Ajuste del modfile aplicado"), echoReply.take(80))
-    check("las métricas del turno salen del servidor, no de un delay()",
-        real.hardwareTelemetry.value.tokensPerSecond > 0f,
-        "t/s=${real.hardwareTelemetry.value.tokensPerSecond}")
-    check("el turno marca el runtime como conectado", real.ollamaConfig.value.isConnected, "isConnected")
+    if (liveModel == null) {
+        omitirLive("DC-8", "sin Ollama real en 127.0.0.1:11434")
+    } else {
+        val real = engineAt("http://127.0.0.1:11434", liveModel)
+        val echoToken = "ZEBRA-4242"
+        runBlocking {
+            real.sendChatMessage("Repite exactamente esta palabra y nada más: $echoToken", null, null, MobileActionEngine(Context()))
+        }
+        val echoReply = real.chatMessages.value.lastOrNull { it.sender == "JARVIS" }?.text.orEmpty()
+        check("el turno real no cae en la reserva estática",
+            echoReply.isNotBlank() && !echoReply.contains("NO se procesó con ningún modelo") &&
+                    !echoReply.contains("[Runtime local sin respuesta]"), echoReply.take(120))
+        check("el modelo obedeció una instrucción nueva (no es texto escrito por nosotros)",
+            echoReply.uppercase().contains(echoToken), "esperado=$echoToken -> ${echoReply.take(100)}")
+        check("la respuesta no es la plantilla del turno con acción del SO",
+            !echoReply.startsWith("Acción ejecutada en el dispositivo") &&
+                    !echoReply.startsWith("Ajuste del modfile aplicado"), echoReply.take(80))
+        check("las métricas del turno salen del servidor, no de un delay()",
+            real.hardwareTelemetry.value.tokensPerSecond > 0f,
+            "t/s=${real.hardwareTelemetry.value.tokensPerSecond}")
+        check("el turno marca el runtime como conectado", real.ollamaConfig.value.isConnected, "isConnected")
 
-    val other = engineAt("http://127.0.0.1:11434")
-    runBlocking { other.sendChatMessage("¿Cuánto es 21 por 2?", null, null, MobileActionEngine(Context())) }
-    val otherReply = other.chatMessages.value.lastOrNull { it.sender == "JARVIS" }?.text.orEmpty()
-    check("dos preguntas distintas no producen la misma respuesta",
-        otherReply.isNotBlank() && otherReply != echoReply, otherReply.take(100))
+        val other = engineAt("http://127.0.0.1:11434", liveModel)
+        runBlocking { other.sendChatMessage("¿Cuánto es 21 por 2?", null, null, MobileActionEngine(Context())) }
+        val otherReply = other.chatMessages.value.lastOrNull { it.sender == "JARVIS" }?.text.orEmpty()
+        check("dos preguntas distintas no producen la misma respuesta",
+            otherReply.isNotBlank() && otherReply != echoReply, otherReply.take(100))
+    }
 
     println()
     println("=== DC-9: /bridge deja de fingir un socket y un 200 OK que no existen ===")
-    val liveEng = engineAt("http://127.0.0.1:11434")
+    val liveEng = engineAt("http://127.0.0.1:11434", liveModel ?: "qwen2.5:0.5b")
     prompt(liveEng, "/bridge")
     val bridgeLive = lastReply(liveEng, "[PUENTE OPENCLAW WHATSAPP]")
     println("    ---- estado del puente ----")
@@ -274,39 +291,44 @@ fun main() {
     check("nombra el webhook sólo como configuración",
         bridgeLive.contains(WEBHOOK), "webhook en el informe")
     check("dice qué runtime atiende de verdad los turnos",
-        bridgeLive.contains("qwen2.5:0.5b") && bridgeLive.contains("http://127.0.0.1:11434"),
+        bridgeLive.contains(liveEng.ollamaConfig.value.modelName) &&
+                bridgeLive.contains("http://127.0.0.1:11434"),
         bridgeLive.take(220))
     check("señala el bloque real en lugar de ocultarlo",
         bridgeLive.contains("Falta en el repo"), bridgeLive.take(240))
     check("sin haber ejecutado ningún turno no afirma que el runtime respondió",
         bridgeLive.contains("sin medir todavía"), bridgeLive.take(260))
 
-    runBlocking {
-        liveEng.sendChatMessage("Di sólo la palabra PUENTEBRIDGE.", null, null, MobileActionEngine(Context()))
-    }
-    prompt(liveEng, "/bridge")
-    val bridgeAfterTurn = lastReply(liveEng, "[PUENTE OPENCLAW WHATSAPP]")
-    check("tras un turno real, el estado cita la medición salidas del runtime",
-        bridgeAfterTurn.contains("respondió en el último turno medido") && bridgeAfterTurn.contains("t/s"),
-        bridgeAfterTurn.take(260))
+    if (liveModel == null) {
+        omitirLive("DC-9-live", "sin Ollama real en 127.0.0.1:11434")
+    } else {
+        runBlocking {
+            liveEng.sendChatMessage("Di sólo la palabra PUENTEBRIDGE.", null, null, MobileActionEngine(Context()))
+        }
+        prompt(liveEng, "/bridge")
+        val bridgeAfterTurn = lastReply(liveEng, "[PUENTE OPENCLAW WHATSAPP]")
+        check("tras un turno real, el estado cita la medición salidas del runtime",
+            bridgeAfterTurn.contains("respondió en el último turno medido") && bridgeAfterTurn.contains("t/s"),
+            bridgeAfterTurn.take(260))
 
-    prompt(liveEng, "/bridge test")
-    val bridgeTest = lastReply(liveEng, "[PRUEBA DEL PUENTE OPENCLAW]")
-    println("    ---- prueba del puente ----")
-    println(bridgeTest.replace("\n", "\n    "))
-    check("/bridge test ya no inventa un payload recibido",
-        !bridgeTest.contains("INCOMING_WHATSAPP_PAYLOAD") && !bridgeTest.contains("HTTP 200 OK") &&
-                !bridgeTest.contains("Forwarded to Jarvis Agent"), bridgeTest.take(160))
-    check("aclara que no se envió ningún payload de WhatsApp",
-        bridgeTest.contains("Payload de WhatsApp enviado: NINGUNO"), bridgeTest.take(200))
-    check("ejecuta un turno real contra el runtime",
-        bridgeTest.contains("Turno real ejecutado contra 'qwen2.5:0.5b'") && bridgeTest.contains("t/s"),
-        bridgeTest.take(220))
-    val modelLine = bridgeTest.substringAfter("Lo que respondió el modelo:", "")
-    check("muestra lo que generó el modelo (y no texto nuestro)",
-        modelLine.isNotBlank() && !modelLine.contains("Mensaje simulado") &&
-                !modelLine.contains("Forwarded to Jarvis Agent"),
-        modelLine.take(120))
+        prompt(liveEng, "/bridge test")
+        val bridgeTest = lastReply(liveEng, "[PRUEBA DEL PUENTE OPENCLAW]")
+        println("    ---- prueba del puente ----")
+        println(bridgeTest.replace("\n", "\n    "))
+        check("/bridge test ya no inventa un payload recibido",
+            !bridgeTest.contains("INCOMING_WHATSAPP_PAYLOAD") && !bridgeTest.contains("HTTP 200 OK") &&
+                    !bridgeTest.contains("Forwarded to Jarvis Agent"), bridgeTest.take(160))
+        check("aclara que no se envió ningún payload de WhatsApp",
+            bridgeTest.contains("Payload de WhatsApp enviado: NINGUNO"), bridgeTest.take(200))
+        check("ejecuta un turno real contra el runtime",
+            bridgeTest.contains("Turno real ejecutado contra '$liveModel'") && bridgeTest.contains("t/s"),
+            bridgeTest.take(220))
+        val modelLine = bridgeTest.substringAfter("Lo que respondió el modelo:", "")
+        check("muestra lo que generó el modelo (y no texto nuestro)",
+            modelLine.isNotBlank() && !modelLine.contains("Mensaje simulado") &&
+                    !modelLine.contains("Forwarded to Jarvis Agent"),
+            modelLine.take(120))
+    }
 
     val deadEng = engineAt("http://127.0.0.1:11499")
     prompt(deadEng, "/bridge test")
@@ -368,17 +390,21 @@ fun main() {
 
     println()
     println("=== DC-11: el boton 'Comprobar conexion ahora' mide de verdad ===")
-    val sondaViva = runBlocking { live.sondaRuntime("http://127.0.0.1:11434") }
-    check(
-        "sondaRuntime devuelve modelos y una latencia medida contra el runtime vivo",
-        sondaViva != null && sondaViva!!.first > 0 && sondaViva!!.second >= 0L,
-        "modelos=${sondaViva?.first} ms=${sondaViva?.second}"
-    )
-    check(
-        "un turno de sonda satisfactorio deja el runtime como conectado",
-        live.ollamaConfig.value.isConnected,
-        "isConnected=${live.ollamaConfig.value.isConnected}"
-    )
+    if (liveModel == null) {
+        omitirLive("DC-11-live", "sin Ollama real en 127.0.0.1:11434")
+    } else {
+        val sondaViva = runBlocking { live.sondaRuntime("http://127.0.0.1:11434") }
+        check(
+            "sondaRuntime devuelve modelos y una latencia medida contra el runtime vivo",
+            sondaViva != null && sondaViva!!.first > 0 && sondaViva!!.second >= 0L,
+            "modelos=${sondaViva?.first} ms=${sondaViva?.second}"
+        )
+        check(
+            "un turno de sonda satisfactorio deja el runtime como conectado",
+            live.ollamaConfig.value.isConnected,
+            "isConnected=${live.ollamaConfig.value.isConnected}"
+        )
+    }
     val sondaMuerta = runBlocking { live.sondaRuntime("http://127.0.0.1:1") }
     check(
         "con el host caido la sonda devuelve null, no un exito",
@@ -399,4 +425,5 @@ fun main() {
 
     println()
     println(if (failures == 0) "RESULTADO DIAG: 0 FAIL" else "RESULTADO DIAG: $failures FAIL")
+    if (failures != 0) kotlin.system.exitProcess(1)
 }

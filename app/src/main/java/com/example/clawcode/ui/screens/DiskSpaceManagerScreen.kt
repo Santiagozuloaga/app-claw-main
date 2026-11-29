@@ -172,7 +172,7 @@ fun DiskSpaceManagerScreen(viewModel: ClawViewModel) {
                     (totalUsedMb / capacidadDeclaradaMb).coerceIn(0f, 1f)
                 } else 0f
                 LinearProgressIndicator(
-                    progress = fraccionDeUso,
+                    progress = { fraccionDeUso },
                     modifier = Modifier.fillMaxWidth().height(8.dp),
                     color = NeonEmerald,
                     trackColor = DarkBackground
@@ -209,7 +209,7 @@ fun DiskSpaceManagerScreen(viewModel: ClawViewModel) {
                     )
                 }
 
-                Divider(color = DarkBorder)
+                HorizontalDivider(color = DarkBorder)
 
                 // Quick Action Buttons
                 Row(

@@ -123,7 +123,8 @@ class SageClient(
                 "SAGE no tiene el proveedor '$pedido' y respondió con '$proveedorReal'"
             } else {
                 "sin informar el proveedor"
-            }
+            },
+            modelSelector = proveedorReal.ifBlank { pedido }
         )
     }
 

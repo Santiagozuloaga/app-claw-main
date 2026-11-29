@@ -24,7 +24,7 @@
 
     <!-- Red. Sin API de permiso en código: lo exige el stack HTTP del motor y de las descargas. -->
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- consumidor: engine/OllamaClient.kt:197 (httpClient.newCall); core/download/ModelDownloadManager.kt:60 (HttpURLConnection) -->
+    <!-- consumidor: engine/OllamaClient.kt:202 (httpClient.newCall); core/download/ModelDownloadManager.kt:97 (OkHttp Call) -->
 
     <!-- Micrófono. La escucha continua abre SpeechRecognizer del sistema, así que el permiso se usa de verdad. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />

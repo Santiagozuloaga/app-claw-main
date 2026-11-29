@@ -26,19 +26,25 @@ object ManifestParser {
     fun parseManifest(jsonString: String): ModelManifest {
         val json = JSONObject(jsonString)
         val filesList = mutableListOf<ModelManifestFile>()
-        
-        if (json.has("files")) {
-            val filesArray: JSONArray = json.getJSONArray("files")
-            for (i in 0 until filesArray.length()) {
-                val fObj = filesArray.getJSONObject(i)
-                filesList.add(
+        val filesArray: JSONArray = if (json.has("files")) {
+            json.getJSONArray("files")
+        } else {
+            throw IllegalArgumentException("El manifiesto no declara ningún fichero.")
+        }
+        if (filesArray.length() == 0) {
+            throw IllegalArgumentException("El manifiesto no declara ningún fichero.")
+        }
+        for (i in 0 until filesArray.length()) {
+            val fObj = filesArray.getJSONObject(i)
+            filesList.add(
+                validarArchivo(
                     ModelManifestFile(
-                        name = fObj.optString("name", "model.gguf"),
+                        name = fObj.optString("name", "").trim(),
                         size = fObj.optLong("size", 0L),
-                        sha256 = fObj.optString("sha256", "")
+                        sha256 = fObj.optString("sha256", "").trim()
                     )
                 )
-            }
+            )
         }
 
         return ModelManifest(
@@ -54,11 +60,11 @@ object ManifestParser {
     }
 
     fun toDescriptor(manifest: ModelManifest): ModelDescriptor {
-        val mainFile = manifest.files.firstOrNull { it.name.endsWith(".gguf") } 
-            ?: manifest.files.firstOrNull() 
-            // Sin fichero en el manifiesto no se inventa uno: 0 bytes y hash vacio dejan la
-            // integridad en "sin referencia", que es lo que Sha256Verifier sabe expresar.
-            ?: ModelManifestFile("sin archivo en el manifiesto", 0L, "")
+        val mainFile = validarArchivo(
+            manifest.files.firstOrNull { it.name.endsWith(".gguf") }
+                ?: manifest.files.firstOrNull()
+                ?: throw IllegalArgumentException("El manifiesto no declara ningún fichero.")
+        )
 
         return ModelDescriptor(
             id = manifest.id,
@@ -72,5 +78,11 @@ object ManifestParser {
             recommendedRamMb = manifest.recommendedRamMb,
             authorHuggingFace = manifest.authorHuggingFace
         )
+    }
+
+    private fun validarArchivo(file: ModelManifestFile): ModelManifestFile {
+        require(file.name.isNotBlank()) { "El nombre del fichero del manifiesto está vacío." }
+        require(file.size > 0L) { "La talla del fichero '${file.name}' debe ser mayor que cero." }
+        return file
     }
 }

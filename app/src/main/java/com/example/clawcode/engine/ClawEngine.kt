@@ -2,7 +2,7 @@ package com.example.clawcode.engine
 
 import com.example.clawcode.data.model.*
 import com.example.clawcode.ui.util.textoPlanoDeMarkdown
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -11,6 +11,77 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.*
+import java.util.concurrent.atomic.AtomicInteger
+
+private class StreamingBubbleBuffer(
+    private val onPublished: () -> Unit = {},
+    private val publish: (String, Boolean) -> Unit
+) {
+    private val text = StringBuilder()
+    private var pendingDeltas = 0
+    private var lastPublishedAt = 0L
+
+    fun append(delta: String, separator: String = "") {
+        if (delta.isEmpty()) return
+        val first = text.isEmpty()
+        if (first) {
+            text.append(delta)
+            onPublished()
+            publish(text.toString(), true)
+            lastPublishedAt = System.nanoTime()
+            return
+        }
+
+        text.append(separator).append(delta)
+        pendingDeltas++
+        val now = System.nanoTime()
+        if (pendingDeltas >= 8 || now - lastPublishedAt >= 32_000_000L) {
+            onPublished()
+            publish(text.toString(), false)
+            pendingDeltas = 0
+            lastPublishedAt = now
+        }
+    }
+}
+
+private data class RuntimeTurno(
+    val config: OllamaConfig,
+    val cliente: ProveedorInferencia,
+    val modeloResuelto: String? = null
+) {
+    val modeloUsado: String get() = modeloResuelto ?: config.modelName
+}
+
+private fun identidadRuntime(config: OllamaConfig): String =
+    listOf(config.proveedor, config.hostUrl, config.modelName, config.apiKey)
+        .joinToString("\u0001")
+
+private fun throughputTexto(tokensPerSecond: Float): String =
+    if (tokensPerSecond.isFinite() && tokensPerSecond > 0f) "${"%.2f".format(tokensPerSecond)} t/s"
+    else "sin medir"
+
+private fun tokensDeRespuestaTexto(reply: OllamaChatReply): String =
+    if (reply.promptTokens > 0 && reply.completionTokens > 0)
+        "${reply.promptTokens} entrada / ${reply.completionTokens} salida"
+    else "sin medir"
+
+private data class TurnoInferencia(
+    val reply: OllamaChatReply,
+    val runtime: RuntimeTurno
+)
+
+private sealed interface ResultadoInferencia {
+    data class Exito(val turno: TurnoInferencia) : ResultadoInferencia
+    data class Fallo(val runtime: RuntimeTurno, val error: Throwable) : ResultadoInferencia
+}
+
+private data class ModelContextResult(
+    val text: String,
+    val answered: Boolean,
+    val reply: OllamaChatReply?,
+    val failure: String?,
+    val runtime: RuntimeTurno? = null
+)
 
 class ClawEngine(
     // El tipo es el puerto, no la clase concreta: hasta ahora el motor dependía de `OllamaClient`
@@ -53,12 +124,60 @@ class ClawEngine(
     private val _ollamaConfig = MutableStateFlow(configStore.load() ?: OllamaConfig())
     val ollamaConfig: StateFlow<OllamaConfig> = _ollamaConfig.asStateFlow()
 
-    // null = ningún turno en vuelo. Mientras vale un texto, el chat está esperando al runtime.
-    /** Serializa los turnos de chat: un envío por vez, sin entrelazar historial ni estado de carga. */
+    private val _hardwareTelemetry = MutableStateFlow(HardwareTelemetry())
+    val hardwareTelemetry: StateFlow<HardwareTelemetry> = _hardwareTelemetry.asStateFlow()
+
+    /** Serializa toda inferencia y sus escrituras: un turno por vez, sin entrelazar historial ni sesión. */
     private val chatTurnMutex = Mutex()
+    private val inferenciasActivasLock = Any()
+    private val inferenciasActivas = linkedMapOf<String, String>()
 
     private val _chatAwaitingRuntime = MutableStateFlow<String?>(null)
     val chatAwaitingRuntime: StateFlow<String?> = _chatAwaitingRuntime.asStateFlow()
+
+    private fun iniciarInferencia(config: OllamaConfig): String {
+        val id = UUID.randomUUID().toString()
+        val espera = "Consultando '${config.modelName}' en ${config.hostUrl}"
+        synchronized(inferenciasActivasLock) {
+            inferenciasActivas[id] = espera
+            _chatAwaitingRuntime.value = inferenciasActivas.values.firstOrNull()
+        }
+        return id
+    }
+
+    private fun finalizarInferencia(id: String) {
+        synchronized(inferenciasActivasLock) {
+            inferenciasActivas.remove(id)
+            _chatAwaitingRuntime.value = inferenciasActivas.values.firstOrNull()
+        }
+    }
+
+    private fun mismoRuntime(config: OllamaConfig): Boolean =
+        identidadRuntime(config) == identidadRuntime(_ollamaConfig.value)
+
+    private fun registrarResultadoRuntime(
+        runtime: RuntimeTurno,
+        conectado: Boolean,
+        reply: OllamaChatReply? = null
+    ) = synchronized(this) {
+        if (!mismoRuntime(runtime.config)) return
+        _ollamaConfig.update { it.copy(isConnected = conectado) }
+        if (reply != null) {
+            _hardwareTelemetry.update { it.copy(tokensPerSecond = reply.tokensPerSecond) }
+        }
+    }
+
+    private suspend fun registrarContextoRuntime(runtime: RuntimeTurno, reply: OllamaChatReply) {
+        if (_hardwareTelemetry.value.totalContextTokens != 0 || !mismoRuntime(runtime.config)) return
+        val huella = runCatching {
+            runtime.cliente.loadedModelFootprint(runtime.config.hostUrl, reply.modelSelector).getOrNull()
+        }.getOrNull() ?: return
+        if (huella.contextLength <= 0) return
+        synchronized(this) {
+            if (!mismoRuntime(runtime.config)) return
+            _hardwareTelemetry.update { it.copy(totalContextTokens = huella.contextLength) }
+        }
+    }
 
     private val _consoleLogs = MutableStateFlow<List<ConsoleLog>>(initialConsoleLogs())
     val consoleLogs: StateFlow<List<ConsoleLog>> = _consoleLogs.asStateFlow()
@@ -77,6 +196,9 @@ class ClawEngine(
 
     private val _chatMessages = MutableStateFlow<List<ChatMessage>>(initialChatMessages())
     val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
+
+    private val streamingChunkPublications = AtomicInteger()
+    internal val streamingChunkPublicationCount: Int get() = streamingChunkPublications.get()
 
     private val _sesiones = MutableStateFlow<List<com.example.clawcode.core.storage.SesionChat>>(emptyList())
     val sesiones: StateFlow<List<com.example.clawcode.core.storage.SesionChat>> = _sesiones.asStateFlow()
@@ -115,7 +237,7 @@ class ClawEngine(
             // 0, porque los descartados ya no están en el blob que se acaba de escribir.
             if (indicePrevio.isNotEmpty()) descartadosEnCarga = hilo.registrosDescartados()
             if (turnos.isNotEmpty()) _chatMessages.value = semillaMas(turnos)
-            aplicarModeloDeSesion(sesionesGuardadas.first { it.id == activa }.modelo)
+            aplicarRuntimeDeSesion(sesionesGuardadas.first { it.id == activa })
         }
     }
 
@@ -156,8 +278,7 @@ class ClawEngine(
 
     /**
      * Cambiar de conversación o crear una nueva mientras el runtime está respondiendo escribiría
-     * el turno que llega en otra sesión (las acciones rápidas publican en el chat sin tomar el
-     * mutex del turno), así que se rechaza y se dice por qué en la consola.
+     * el turno que llega en otra sesión, así que se rechaza y se dice por qué en la consola.
      */
     private fun turnoEnCurso(): Boolean =
         chatTurnMutex.isLocked || _chatAwaitingRuntime.value != null || _isCompacting.value
@@ -198,7 +319,7 @@ class ClawEngine(
         val turnos = hilo.load().filter { it.sender in com.example.clawcode.core.storage.CHAT_SENDERS_CONSERVADOS }
         descartadosEnCarga = hilo.registrosDescartados()
         _chatMessages.value = semillaMas(turnos)
-        aplicarModeloDeSesion(sesion.modelo)
+        aplicarRuntimeDeSesion(sesion)
         return true
     }
 
@@ -218,49 +339,59 @@ class ClawEngine(
         return abrirSesion(restantes.last().id)
     }
 
-    private fun aplicarModeloDeSesion(modelo: String) {
-        if (modelo.isBlank() || modelo == _ollamaConfig.value.modelName) return
-        val previo = _ollamaConfig.value.modelName
-        _ollamaConfig.update { it.copy(modelName = modelo) }
-        configStore.save(_ollamaConfig.value)
-        com.example.clawcode.core.EventBus.tryPublish(
-            com.example.clawcode.core.AppEvent.ModelChanged(modelo)
-        )
+    private fun aplicarRuntimeDeSesion(sesion: com.example.clawcode.core.storage.SesionChat) {
+        val actual = _ollamaConfig.value
+        val proveedor = sesion.proveedor.takeIf { OllamaConfig.esProveedorValido(it) } ?: actual.proveedor
+        val hostUrl = sesion.hostUrl.takeIf { it.isNotBlank() } ?: actual.hostUrl
+        val modelo = sesion.modelo.takeIf { it.isNotBlank() } ?: actual.modelName
+        if (proveedor == actual.proveedor && hostUrl == actual.hostUrl && modelo == actual.modelName) return
+        val previo = "${actual.proveedor}|${actual.hostUrl}|${actual.modelName}"
+        updateOllamaConfig(hostUrl, modelo, actual.openClawWebhookUrl, actual.useOnDeviceLiteRTFallback, proveedor, null)
         appendConsoleLog(
             "CHAT_SESSION",
-            "[MODELO_DE_SESION] '$previo' -> '$modelo': la conversación recuerda el modelo con el que respondió."
+            "[MODELO_DE_SESION] '$previo' -> '${proveedor}|$hostUrl|$modelo': " +
+                    "la conversación recuerda el runtime con el que respondió."
         )
     }
 
-    /** Título y modelo de la conversación activa, sólo con datos de turnos realmente servidos. */
-    private fun actualizarSesionTrasTurno(modeloServido: String?) {
+    /** Título y runtime de la conversación capturada, sólo con datos de turnos realmente servidos. */
+    private fun actualizarSesionTrasTurno(
+        sesionId: String?,
+        modeloServido: String?,
+        runtime: RuntimeTurno? = null
+    ) {
         val store = sesionesStore ?: return
-        val id = _sesionActiva.value ?: return
+        val id = sesionId ?: return
         val actual = store.listar().firstOrNull { it.id == id } ?: return
         val titulo = tituloDeSesion(_chatMessages.value.firstOrNull { it.sender == "USER" }?.text)
-        val modelo = modeloServido?.takeIf { it.isNotBlank() } ?: actual.modelo
-        if (titulo == actual.titulo && modelo == actual.modelo) return
-        store.guardar(store.listar().map { if (it.id == id) it.copy(titulo = titulo, modelo = modelo) else it })
+        val respuestaServida = !modeloServido.isNullOrBlank()
+        val modelo = if (respuestaServida) modeloServido!! else actual.modelo
+        val hostUrl = if (respuestaServida) runtime?.config?.hostUrl ?: actual.hostUrl else actual.hostUrl
+        val proveedor = if (respuestaServida) runtime?.config?.proveedor ?: actual.proveedor else actual.proveedor
+        if (titulo == actual.titulo && modelo == actual.modelo &&
+            hostUrl == actual.hostUrl && proveedor == actual.proveedor
+        ) return
+        store.guardar(store.listar().map {
+            if (it.id == id) it.copy(titulo = titulo, modelo = modelo, hostUrl = hostUrl, proveedor = proveedor) else it
+        })
         _sesiones.value = store.listar()
     }
 
-    private fun persistirHistorial() {
-        val id = _sesionActiva.value
+    private fun persistirHistorial(sesionId: String? = _sesionActiva.value) {
         val store = sesionesStore
         // La semilla se regenera en cada carga: si se guarda, la burbuja de un build anterior
         // sobrevive citando el modelo y el host que tenia aquel, y el usuario lee un runtime
         // que ya no esta configurado.
         val turnos = _chatMessages.value.filterNot { it.id == "c-1" }
-        if (store != null && id != null) store.historial(id).save(turnos)
-        else chatStore?.save(turnos)
+        when {
+            store != null -> if (sesionId != null) store.historial(sesionId).save(turnos)
+            else -> chatStore?.save(turnos)
+        }
     }
 
     /** Historial restaurado con la semilla de esta build delante, no con la almacenada. */
     private fun semillaMas(turnos: List<ChatMessage>): List<ChatMessage> =
         initialChatMessages() + turnos.filterNot { it.id == "c-1" }
-
-    private val _hardwareTelemetry = MutableStateFlow(HardwareTelemetry())
-    val hardwareTelemetry: StateFlow<HardwareTelemetry> = _hardwareTelemetry.asStateFlow()
 
     private val _activeGrounding = MutableStateFlow<SearchGroundingResult?>(null)
     val activeGrounding: StateFlow<SearchGroundingResult?> = _activeGrounding.asStateFlow()
@@ -432,6 +563,7 @@ class ClawEngine(
             return
         }
 
+        val sesionId = _sesionActiva.value
         val time = horaLocal()
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
@@ -446,7 +578,7 @@ class ClawEngine(
         // veces al modelo (una como historial y otra como userText).
         val historyBeforeUserMessage = _chatMessages.value
         _chatMessages.update { it + userMsg }
-        persistirHistorial()
+        persistirHistorial(sesionId)
         com.example.clawcode.core.EventBus.tryPublish(com.example.clawcode.core.AppEvent.UserMessageSent(text))
 
         // Diagnostic trace log 1: Message received
@@ -458,8 +590,6 @@ class ClawEngine(
                 message = "[VOICE_INPUT_RECEIVED] Entrada recibida: '$text' -> Iniciando procesamiento de inferencia AI"
             )
         }
-
-        delay(300)
 
         // Try tool call matching
         val (actionName, params) = mobileActionEngine?.parseNaturalLanguageToFunctionCall(text)
@@ -504,13 +634,13 @@ class ClawEngine(
 
         // Respuesta estática original. Se conserva intacta como reserva para cuando
         // el runtime local no está alcanzable, de modo que el chat nunca quede mudo.
-        fun staticFallbackText(): String {
+        fun staticFallbackText(config: OllamaConfig): String {
             val mcpExplanation = if (text.contains("qué es MCP", ignoreCase = true)) {
                 "MCP (Model Context Protocol) es un protocolo estandarizado que permite a modelos de IA " +
                         "conectarse con herramientas, bases de datos y APIs externas. Esta definición la está " +
                         "devolviendo texto estático de la app porque el runtime local no respondió: en esta " +
-                        "build no hay ningún puente MCP activo, solo el modelo '${_ollamaConfig.value.modelName}' " +
-                        "servido por HTTP en ${_ollamaConfig.value.hostUrl}."
+                        "build no hay ningún puente MCP activo, solo el modelo '${config.modelName}' " +
+                        "servido por HTTP en ${config.hostUrl}."
             } else {
                 "Comprendido. Tu solicitud '${text.take(30)}...' NO se procesó con ningún modelo: " +
                         "el runtime local no respondió y esto es texto estático de la app, " +
@@ -527,6 +657,7 @@ class ClawEngine(
         }
 
         var inferenceReply: OllamaChatReply? = null
+        var inferenceRuntime: RuntimeTurno? = null
         var inferenceFailure: String? = null
 
         // El turno se publica en el chat con el primer token que llega por el stream y luego se
@@ -536,28 +667,35 @@ class ClawEngine(
         val streamedReplyId = UUID.randomUUID().toString()
         var provisionalPublished = false
         var pendingSeparator = ""
-        fun appendToStreamedBubble(chunk: String) {
-            if (!provisionalPublished) {
-                provisionalPublished = true
+        val streamedBubble = StreamingBubbleBuffer(
+            onPublished = { streamingChunkPublications.incrementAndGet() }
+        ) { fullText, first ->
+            provisionalPublished = true
+            if (first) {
                 _chatMessages.update {
                     it + ChatMessage(
                         id = streamedReplyId,
                         sender = "JARVIS",
-                        text = chunk,
+                        text = fullText,
                         timestamp = horaLocal()
                     )
                 }
             } else {
-                val separator = pendingSeparator
-                pendingSeparator = ""
                 _chatMessages.update { list ->
                     list.map {
-                        if (it.id == streamedReplyId) it.copy(text = it.text + separator + chunk) else it
+                        if (it.id == streamedReplyId) it.copy(text = fullText) else it
                     }
                 }
             }
         }
-        val onStreamedToken: (String) -> Unit = { delta -> appendToStreamedBubble(delta) }
+        fun appendToStreamedBubble(chunk: String, separator: String = "") {
+            streamedBubble.append(chunk, separator)
+        }
+        val onStreamedToken: (String) -> Unit = { delta ->
+            val separator = pendingSeparator
+            pendingSeparator = ""
+            appendToStreamedBubble(delta, separator)
+        }
 
         val actionReportText: String? = if (finalActionName.isNotBlank() && finalSuccess) {
             if (finalActionName == "configure_mcp_bridge") {
@@ -583,7 +721,7 @@ class ClawEngine(
             // el stream: el turno con acción también se escribe token a token.
             appendToStreamedBubble(actionReportText)
             pendingSeparator = "\n\n"
-            val (modelText, modelAnswered) = askModelWithRealContext(
+            val modelResult = askModelWithRealContext(
                 actionLabel = finalActionName,
                 prompt = if (finalSuccess) {
                     "$text\n\nAcción del sistema ya ejecutada: $finalActionName\n" +
@@ -594,47 +732,49 @@ class ClawEngine(
                             "No afirmes que se ejecutó ni inventes su resultado."
                 },
                 measuredFallback = actionReportText,
+                priorMessages = historyBeforeUserMessage,
                 turnLabel = "Turno con acción",
                 onToken = onStreamedToken
             )
-            if (modelAnswered) "$actionReportText\n\n$modelText" else modelText
+            inferenceReply = modelResult.reply
+            inferenceRuntime = modelResult.runtime
+            inferenceFailure = modelResult.failure
+            if (modelResult.answered) "$actionReportText\n\n${modelResult.text}" else modelResult.text
         } else {
-            runLocalInference(text, attachedFileName, historyBeforeUserMessage, onStreamedToken).fold(
-                onSuccess = { reply ->
+            when (val resultado = runLocalInference(text, attachedFileName, historyBeforeUserMessage, onStreamedToken)) {
+                is ResultadoInferencia.Exito -> {
+                    val turno = resultado.turno
+                    val reply = turno.reply
                     inferenceReply = reply
+                    inferenceRuntime = turno.runtime
                     registrarTurnoMedido(true, reply.latencyMs)
-                    _ollamaConfig.update { it.copy(isConnected = true) }
-                    _hardwareTelemetry.update { it.copy(tokensPerSecond = reply.tokensPerSecond) }
-                    if (_hardwareTelemetry.value.totalContextTokens == 0) {
-                        // La tarjeta "Tokens" pasa a mostrar el contexto que el runtime declara en
-                        // /api/ps, consultado una sola vez, en lugar del 16384 de fábrica.
-                        val huella = runCatching {
-                            cerebroActivo().loadedModelFootprint(_ollamaConfig.value.hostUrl, reply.model).getOrNull()
-                        }.getOrNull()
-                        if (huella != null && huella.contextLength > 0) {
-                            _hardwareTelemetry.update { it.copy(totalContextTokens = huella.contextLength) }
-                        }
-                    }
+                    registrarResultadoRuntime(turno.runtime, true, reply)
+                    // La tarjeta "Tokens" pasa a mostrar el contexto que el runtime declara en
+                    // /api/ps, consultado una sola vez, en lugar del 16384 de fábrica.
+                    registrarContextoRuntime(turno.runtime, reply)
                     "${groundingContextPrefix}${reply.text}" +
                             (if (attachedFileName != null) "\n\n📎 Al modelo solo le llegó el NOMBRE de '$attachedFileName': " +
                                 "esta build no abre ni analiza el contenido del archivo." else "") +
                             groundingExtra
-                },
-                onFailure = { error ->
+                }
+                is ResultadoInferencia.Fallo -> {
+                    val error = resultado.error
+                    inferenceRuntime = resultado.runtime
                     inferenceFailure = error.message ?: error.javaClass.simpleName
                     registrarTurnoMedido(false, 0L)
-                    _ollamaConfig.update { it.copy(isConnected = false) }
-                    staticFallbackText() + "\n\n⚠️ [Runtime local sin respuesta] $inferenceFailure" +
-                            runtimeConnectionHint(_ollamaConfig.value.hostUrl)
+                    registrarResultadoRuntime(resultado.runtime, false)
+                    staticFallbackText(resultado.runtime.config) +
+                            "\n\n⚠️ [Runtime local sin respuesta] $inferenceFailure" +
+                            runtimeConnectionHint(resultado.runtime.config.hostUrl)
                 }
-            )
+            }
         }
         } catch (ce: kotlinx.coroutines.CancellationException) {
             // Un turno cancelado no puede dejar en el chat la burbuja a medio escribir que
             // publicó el stream: se retira ese mensaje y se propaga la cancelación.
             if (provisionalPublished) {
                 _chatMessages.update { list -> list.filterNot { it.id == streamedReplyId } }
-                persistirHistorial()
+                persistirHistorial(sesionId)
             }
             throw ce
         }
@@ -654,18 +794,21 @@ class ClawEngine(
                 list + jarvisMsg
             }
         }
-        persistirHistorial()
-        actualizarSesionTrasTurno(inferenceReply?.model)
+        persistirHistorial(sesionId)
+        actualizarSesionTrasTurno(sesionId, inferenceReply?.modelSelector, inferenceRuntime)
         com.example.clawcode.core.EventBus.tryPublish(com.example.clawcode.core.AppEvent.ClawMessageGenerated(jarvisResponseText))
 
         // Diagnostic trace log 3: Model Inference Output
+        val runtimeDelTurno = inferenceRuntime
         val inferenceLogMessage = inferenceReply?.let { reply ->
-            "[MODEL_RESPONSE_GENERATED] Inferencia REAL vía ${OllamaConfig.etiquetaProveedor(_ollamaConfig.value.proveedor)} ${_ollamaConfig.value.hostUrl} | " +
-                    "modelo='${reply.model}' | ${"%.2f".format(reply.tokensPerSecond)} t/s | " +
-                    "latencia=${reply.latencyMs}ms | tokens=${reply.promptTokens} entrada / ${reply.completionTokens} salida | " +
+            val runtime = runtimeDelTurno
+            "[MODEL_RESPONSE_GENERATED] Inferencia REAL vía ${OllamaConfig.etiquetaProveedor(runtime?.config?.proveedor ?: _ollamaConfig.value.proveedor)} ${runtime?.config?.hostUrl ?: _ollamaConfig.value.hostUrl} | " +
+                    "modelo='${reply.model}' | ${throughputTexto(reply.tokensPerSecond)} | " +
+                    "latencia=${reply.latencyMs}ms | tokens=${tokensDeRespuestaTexto(reply)} | " +
                     "stop=${reply.stopReason}"
         } ?: "[MODEL_INFERENCE_FALLBACK] Runtime local no disponible " +
-                "(${_ollamaConfig.value.hostUrl} | modelo='${_ollamaConfig.value.modelName}'): $inferenceFailure. " +
+                "(${runtimeDelTurno?.config?.hostUrl ?: _ollamaConfig.value.hostUrl} | " +
+                "modelo='${runtimeDelTurno?.modeloUsado ?: _ollamaConfig.value.modelName}'): $inferenceFailure. " +
                 "Se emitió la respuesta estática de reserva."
 
         _consoleLogs.update {
@@ -767,21 +910,25 @@ class ClawEngine(
         attachedFileName: String?,
         priorMessages: List<ChatMessage>,
         onToken: ((String) -> Unit)? = null
-    ): Result<OllamaChatReply> {
+    ): ResultadoInferencia {
         val config = _ollamaConfig.value
+        val runtime = RuntimeTurno(config, cerebroActivo(config))
         val modfile = _jarvisModfile.value
 
-        val historialBase = priorMessages
+        val historialReciente = priorMessages.asReversed().asSequence()
             .filter { it.sender == "USER" || it.sender == "JARVIS" }
             // La burbuja de saludo es interfaz: nombra modelo y host, y si viajara en el historial
             // el modelo recibiría como conversación algo que nunca dijo nadie.
             .filterNot { it.id == "c-1" }
+            .take(HISTORY_MESSAGES_FOR_CONTEXT)
             .map {
                 OllamaChatMessage(
                     role = if (it.sender == "USER") "user" else "assistant",
                     content = it.text
                 )
             }
+            .toList()
+            .reversed()
 
         val promptSolicitado = if (attachedFileName != null) {
             "$userText\n\n[Archivo adjunto proporcionado por el usuario: $attachedFileName]"
@@ -792,14 +939,15 @@ class ClawEngine(
         val presupuestoDeContexto = _hardwareTelemetry.value.totalContextTokens
             .takeIf { it > 0 } ?: FALLBACK_CONTEXT_TOKENS
         val reservaDeFormato = minOf(CONTEXT_SAFETY_TOKENS, maxOf(32, presupuestoDeContexto / 16))
-        var turnosDeHistorial = historialBase.takeLast(HISTORY_MESSAGES_FOR_CONTEXT)
-        var costeDelHistorial = turnosDeHistorial.sumOf { tokensDeChatMessage(it) }
-        while (turnosDeHistorial.isNotEmpty() &&
+        var costeDelHistorial = historialReciente.sumOf { tokensDeChatMessage(it) }
+        var inicioDelHistorial = 0
+        while (inicioDelHistorial < historialReciente.size &&
             costeDelContexto(modfile.systemPrompt, promptSolicitado, costeDelHistorial, MAX_GENERATED_TOKENS, reservaDeFormato) > presupuestoDeContexto
         ) {
-            turnosDeHistorial = turnosDeHistorial.drop(1)
-            costeDelHistorial = turnosDeHistorial.sumOf { tokensDeChatMessage(it) }
+            costeDelHistorial -= tokensDeChatMessage(historialReciente[inicioDelHistorial])
+            inicioDelHistorial++
         }
+        val turnosDeHistorial = historialReciente.drop(inicioDelHistorial)
 
         val espacioRestante = presupuestoDeContexto -
                 tokensEstimados(modfile.systemPrompt) - reservaDeFormato - costeDelHistorial -
@@ -823,7 +971,7 @@ class ClawEngine(
         } else {
             modfile.systemPrompt
         }
-        val turnosDescartados = historialBase.takeLast(HISTORY_MESSAGES_FOR_CONTEXT).size - turnosDeHistorial.size
+        val turnosDescartados = inicioDelHistorial
         if (turnosDescartados > 0 || promptParaEnviar != promptSolicitado || systemPromptParaEnviar != modfile.systemPrompt ||
             tokensDeGeneracion != MAX_GENERATED_TOKENS) {
             appendConsoleLog(
@@ -854,38 +1002,58 @@ class ClawEngine(
         // segundos (medidos: 0.5 B local ~15-34 tokens/s). Se publica justo antes de tocar la
         // red y se limpia en finally, incluyendo cancelación, para que la UI nunca quede
         // mostrando "esperando" sobre un turno ya terminado.
-        _chatAwaitingRuntime.value = "Consultando '${config.modelName}' en ${config.hostUrl}"
+        val inferenceId = iniciarInferencia(config)
         try {
-            val firstAttempt = cerebroActivo().chat(buildRequest(config.hostUrl, config.modelName), onToken)
-            if (firstAttempt.isSuccess) return firstAttempt
+            val firstAttempt = runtime.cliente.chat(buildRequest(config.hostUrl, config.modelName), onToken)
+            if (firstAttempt.isSuccess) {
+                return ResultadoInferencia.Exito(TurnoInferencia(firstAttempt.getOrThrow(), runtime))
+            }
 
             val failureMessage = firstAttempt.exceptionOrNull()?.message.orEmpty()
 
             // El servidor responde pero no conoce el modelo configurado.
             if (failureMessage.contains("not found", ignoreCase = true)) {
-                val resolvedModel = cerebroActivo().listCompletionModels(config.hostUrl)
+                val resolvedModel = runtime.cliente.listCompletionModels(config.hostUrl)
                     .getOrNull()
                     ?.firstOrNull { !it.isCloudStub }
                     ?.name
-                    ?: return firstAttempt
+                    ?: return ResultadoInferencia.Fallo(
+                        runtime,
+                        firstAttempt.exceptionOrNull() ?: IllegalStateException("Resolución de modelo sin resultado")
+                    )
 
                 logModelResolution(config, resolvedModel)
 
-                val retryAttempt = cerebroActivo().chat(buildRequest(config.hostUrl, resolvedModel), onToken)
+                val retryRuntime = runtime.copy(modeloResuelto = resolvedModel)
+                val retryAttempt = retryRuntime.cliente.chat(buildRequest(config.hostUrl, resolvedModel), onToken)
                 if (retryAttempt.isSuccess) {
                     // Se fija el modelo que de verdad responde para no repetir la resolución
-                    // en cada mensaje ni perderla al reiniciar la app.
-                    _ollamaConfig.update { it.copy(modelName = resolvedModel) }
-                    configStore.save(_ollamaConfig.value)
+                    // en cada mensaje ni perderla al reiniciar la app, sólo si el usuario no
+                    // cambió el runtime mientras la petición estaba en vuelo.
+                    var runtimeEfectivo = retryRuntime
+                    synchronized(this) {
+                        if (mismoRuntime(config)) {
+                            _ollamaConfig.update { it.copy(modelName = resolvedModel) }
+                            configStore.save(_ollamaConfig.value)
+                            runtimeEfectivo = retryRuntime.copy(config = _ollamaConfig.value)
+                        }
+                    }
+                    return ResultadoInferencia.Exito(TurnoInferencia(retryAttempt.getOrThrow(), runtimeEfectivo))
                 }
-                return retryAttempt
+                return ResultadoInferencia.Fallo(
+                    retryRuntime,
+                    retryAttempt.exceptionOrNull() ?: IllegalStateException("Reintento de modelo sin resultado")
+                )
             }
 
             // El host configurado no responde: se conserva su error tal cual. No se sondea ni se
             // reescribe ningún host por su cuenta; runtimeConnectionHint explica el remedio.
-            return firstAttempt
+            return ResultadoInferencia.Fallo(
+                runtime,
+                firstAttempt.exceptionOrNull() ?: IllegalStateException("Inferencia sin resultado")
+            )
         } finally {
-            _chatAwaitingRuntime.value = null
+            finalizarInferencia(inferenceId)
         }
     }
 
@@ -978,42 +1146,45 @@ class ClawEngine(
      * that same id, so one turn never leaves two bubbles.
      */
     private fun streamingBubbleAppender(bubbleId: String): (String) -> Unit {
-        var started = false
-        return { delta ->
-            if (!started) {
-                started = true
+        val buffer = StreamingBubbleBuffer(
+            onPublished = { streamingChunkPublications.incrementAndGet() }
+        ) { fullText, first ->
+            if (first) {
                 _chatMessages.update {
                     it + ChatMessage(
                         id = bubbleId,
                         sender = "JARVIS",
-                        text = delta,
+                        text = fullText,
                         timestamp = horaLocal()
                     )
                 }
             } else {
                 _chatMessages.update { list ->
-                    list.map { if (it.id == bubbleId) it.copy(text = it.text + delta) else it }
+                    list.map { if (it.id == bubbleId) it.copy(text = fullText) else it }
                 }
             }
         }
+        return { delta -> buffer.append(delta) }
     }
 
     private suspend fun askModelStreamingInto(
         bubbleId: String,
+        sesionId: String?,
         actionLabel: String,
         prompt: String,
         measuredFallback: String
-    ): Pair<String, Boolean> =
+    ): ModelContextResult =
         try {
             askModelWithRealContext(
                 actionLabel = actionLabel,
                 prompt = prompt,
                 measuredFallback = measuredFallback,
+                priorMessages = _chatMessages.value,
                 onToken = streamingBubbleAppender(bubbleId)
             )
         } catch (ce: kotlinx.coroutines.CancellationException) {
             _chatMessages.update { list -> list.filterNot { it.id == bubbleId } }
-            persistirHistorial()
+            persistirHistorial(sesionId)
             throw ce
         }
 
@@ -1021,60 +1192,78 @@ class ClawEngine(
         actionLabel: String,
         prompt: String,
         measuredFallback: String,
+        priorMessages: List<ChatMessage>? = null,
         turnLabel: String = "Acción rápida",
         onToken: ((String) -> Unit)? = null
-    ): Pair<String, Boolean> =
-        runLocalInference(prompt, null, _chatMessages.value, onToken).fold(
-            onSuccess = { reply ->
+    ): ModelContextResult =
+        when (val resultado = runLocalInference(prompt, null, priorMessages ?: _chatMessages.value, onToken)) {
+            is ResultadoInferencia.Exito -> {
+                val turno = resultado.turno
+                val reply = turno.reply
+                val runtime = turno.runtime
                 registrarTurnoMedido(true, reply.latencyMs)
-                _ollamaConfig.update { it.copy(isConnected = true) }
-                _hardwareTelemetry.update { it.copy(tokensPerSecond = reply.tokensPerSecond) }
+                registrarResultadoRuntime(runtime, true, reply)
                 appendConsoleLog(
                     "MODEL_INFERENCE",
                     "[MODEL_RESPONSE_GENERATED] $turnLabel '$actionLabel' -> inferencia REAL vía " +
-                            "${cerebroActivo().nombre} ${_ollamaConfig.value.hostUrl} | modelo='${reply.model}' | " +
-                            "${"%.2f".format(reply.tokensPerSecond)} t/s | latencia=${reply.latencyMs}ms"
+                            "${runtime.cliente.nombre} ${runtime.config.hostUrl} | modelo='${reply.model}' | " +
+                            "${throughputTexto(reply.tokensPerSecond)} | latencia=${reply.latencyMs}ms"
                 )
-                reply.text to true
-            },
-            onFailure = { error ->
+                ModelContextResult(reply.text, true, reply, null, runtime)
+            }
+            is ResultadoInferencia.Fallo -> {
+                val runtime = resultado.runtime
+                val error = resultado.error
                 val reason = error.message ?: error.javaClass.simpleName
                 registrarTurnoMedido(false, 0L)
-                _ollamaConfig.update { it.copy(isConnected = false) }
+                registrarResultadoRuntime(runtime, false)
                 appendConsoleLog(
                     "MODEL_INFERENCE",
                     "[MODEL_INFERENCE_FALLBACK] $turnLabel '$actionLabel' -> runtime local no " +
-                            "disponible (${_ollamaConfig.value.hostUrl} | " +
-                            "modelo='${_ollamaConfig.value.modelName}'): $reason"
+                            "disponible (${runtime.config.hostUrl} | modelo='${runtime.modeloUsado}'): $reason"
                 )
-                "$measuredFallback\n\n⚠️ [Runtime local sin respuesta] $reason" +
-                        runtimeConnectionHint(_ollamaConfig.value.hostUrl) to false
+                ModelContextResult(
+                    "$measuredFallback\n\n⚠️ [Runtime local sin respuesta] $reason" +
+                            runtimeConnectionHint(runtime.config.hostUrl),
+                    false,
+                    null,
+                    reason,
+                    runtime
+                )
             }
-        )
+        }
 
     /**
-     * Sondeo pedido por el usuario ("Probar Conexión"): mide cuanto tarda el host en responder a
-     * /api/tags y cuantos modelos de completion sirve. Devuelve null si no responde, en cuyo caso
-     * la interfaz dice que no hay conexion en lugar de afirmar que la configuracion se guardo bien.
+     * Sondeo pedido por el usuario ("Probar Conexión"): mide cuánto tarda el host en responder y
+     * cuántos modelos de completion sirve. Un host aún no guardado se sondea sin credenciales y no
+     * modifica el estado del runtime guardado.
      */
     suspend fun sondaRuntime(hostUrl: String = _ollamaConfig.value.hostUrl): Pair<Int, Long>? {
+        val actual = _ollamaConfig.value
+        val hostSondeado = hostUrl.trim()
+        val origenGuardado = mismoOrigenHttp(actual.hostUrl, hostSondeado)
+        val configSonda = if (origenGuardado) actual else actual.copy(hostUrl = hostSondeado, apiKey = "")
+        val runtime = RuntimeTurno(configSonda, cerebroActivo(configSonda))
         val inicio = System.currentTimeMillis()
-        val modelos = runCatching { cerebroActivo().listCompletionModels(hostUrl).getOrNull() }.getOrNull()
-        val medidoMs = System.currentTimeMillis() - inicio
-        return if (modelos == null) {
-            _ollamaConfig.update { it.copy(isConnected = false) }
+        return try {
+            val modelos = runtime.cliente.listCompletionModels(hostSondeado).getOrThrow()
+            val medidoMs = System.currentTimeMillis() - inicio
+            if (origenGuardado) registrarResultadoRuntime(runtime, true)
             appendConsoleLog(
                 "RUNTIME_PROBE",
-                "[SONDA_FALLO] $hostUrl no respondio en ${medidoMs}ms: no se ha podido comprobar la conexion."
-            )
-            null
-        } else {
-            _ollamaConfig.update { it.copy(isConnected = true) }
-            appendConsoleLog(
-                "RUNTIME_PROBE",
-                "[SONDA_OK] $hostUrl respondio en ${medidoMs}ms y sirve ${modelos.size} modelo(s) de completion."
+                "[SONDA_OK] $hostSondeado respondió en ${medidoMs}ms y sirve ${modelos.size} modelo(s) de completion."
             )
             modelos.size to medidoMs
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            val medidoMs = System.currentTimeMillis() - inicio
+            if (origenGuardado) registrarResultadoRuntime(runtime, false)
+            appendConsoleLog(
+                "RUNTIME_PROBE",
+                "[SONDA_FALLO] $hostSondeado no respondió en ${medidoMs}ms: no se ha podido comprobar la conexión."
+            )
+            null
         }
     }
 
@@ -1129,6 +1318,7 @@ class ClawEngine(
     /** Mantiene el efecto visible de la acción rápida (mensaje al chat + tarea) sin inventar el resultado. */
     private fun publishQuickActionResult(
         taskIdPrefix: String,
+        sesionId: String?,
         chatText: String,
         taskTitle: String,
         taskDescription: String,
@@ -1152,7 +1342,7 @@ class ClawEngine(
                 list + message
             }
         }
-        persistirHistorial()
+        persistirHistorial(sesionId)
         val task = AgentTask(
             id = "$taskIdPrefix-${UUID.randomUUID().toString().take(6)}",
             title = taskTitle,
@@ -1199,13 +1389,14 @@ class ClawEngine(
                 "respuesta real confirmada=${runtimeConfirmadoPorInferencia()}\n" +
                 "Modfile: baseModel='${modfile.baseModel}' | temperature=${modfile.temperature} | topP=${modfile.topP}\n" +
                 "Telemetría: CPU $cpuTexto | RAM $ramTexto | batería $bateriaTexto | " +
-                "${"%.2f".format(telemetry.tokensPerSecond)} t/s en la última inferencia\n" +
+                "${throughputTexto(telemetry.tokensPerSecond)} en la última inferencia\n" +
                 "Herramientas MCP: ${tools.count { it.isEnabled }} activas de ${tools.size}\n" +
                 "Tareas: ${_tasks.value.size} en total, ${_tasks.value.count { it.status == TaskStatus.RUNNING }} en curso, " +
                 "${_tasks.value.count { it.status == TaskStatus.COMPLETED }} completadas"
     }
 
-    suspend fun executeQuickActionSummarizeLogs() {
+    suspend fun executeQuickActionSummarizeLogs() = chatTurnMutex.withLock {
+        val sesionId = _sesionActiva.value
         val time = horaLocal()
         val logs = _consoleLogs.value
         val sample = logs.takeLast(QUICK_ACTION_LOG_SAMPLE)
@@ -1213,7 +1404,8 @@ class ClawEngine(
         val errorCount = logs.count { it.message.contains("error", ignoreCase = true) }
 
         val qaBubbleId = UUID.randomUUID().toString()
-        val (summaryText, succeeded) = askModelStreamingInto(bubbleId = qaBubbleId,
+        val resultado = askModelStreamingInto(bubbleId = qaBubbleId,
+            sesionId = sesionId,
             actionLabel = "Resumir registros",
             prompt = "Resume en pocas líneas estos registros REALES de la consola de CLAW " +
                     "(${logs.size} en total; se listan los últimos ${sample.size}). Cíñete a lo que aparece " +
@@ -1221,9 +1413,11 @@ class ClawEngine(
             measuredFallback = "📋 [Resumen de Registros] Registros reales en consola: ${logs.size} " +
                     "($errorCount contienen la marca 'error'). No se generó resumen."
         )
+        val (summaryText, succeeded) = resultado
 
         publishQuickActionResult(
             taskIdPrefix = "task-quick-logs",
+            sesionId = sesionId,
             streamedBubbleId = qaBubbleId,
             chatText = summaryText,
             taskTitle = "Resumir Registros del Sistema",
@@ -1233,17 +1427,20 @@ class ClawEngine(
             succeeded = succeeded,
             taskLogs = listOf(
                 "[$time] Leyendo ${logs.size} eventos reales de la consola...",
-                if (succeeded) "[$time] Resumen generado por '${_ollamaConfig.value.modelName}'."
+                if (succeeded) "[$time] Resumen generado por '${resultado.runtime?.modeloUsado ?: _ollamaConfig.value.modelName}'."
                 else "[$time] El runtime local no respondió; se publicó sólo el recuento real."
             )
         )
+        actualizarSesionTrasTurno(sesionId, resultado.reply?.modelSelector, resultado.runtime)
     }
 
-    suspend fun executeQuickActionAnalyzeCode() {
+    suspend fun executeQuickActionAnalyzeCode() = chatTurnMutex.withLock {
+        val sesionId = _sesionActiva.value
         val time = horaLocal()
 
         val qaBubbleId = UUID.randomUUID().toString()
-        val (analysisText, succeeded) = askModelStreamingInto(bubbleId = qaBubbleId,
+        val resultado = askModelStreamingInto(bubbleId = qaBubbleId,
+            sesionId = sesionId,
             actionLabel = "Analizar estado del agente",
             prompt = "El usuario pulsó la acción rápida 'Analizar Código'. En el teléfono no se ha " +
                     "ejecutado ningún análisis estático ni de AST, así que NO puedes informar de una " +
@@ -1252,9 +1449,11 @@ class ClawEngine(
                     runtimeSnapshot(),
             measuredFallback = "💻 [Estado del Agente] No se ejecutó ningún análisis de código.\n" + runtimeSnapshot()
         )
+        val (analysisText, succeeded) = resultado
 
         publishQuickActionResult(
             taskIdPrefix = "task-quick-code",
+            sesionId = sesionId,
             streamedBubbleId = qaBubbleId,
             chatText = analysisText,
             taskTitle = "Analizar Código Fuente",
@@ -1264,13 +1463,15 @@ class ClawEngine(
             succeeded = succeeded,
             taskLogs = listOf(
                 "[$time] Recopilando estado real del runtime y de las herramientas MCP...",
-                if (succeeded) "[$time] Análisis generado por '${_ollamaConfig.value.modelName}'."
+                if (succeeded) "[$time] Análisis generado por '${resultado.runtime?.modeloUsado ?: _ollamaConfig.value.modelName}'."
                 else "[$time] El runtime local no respondió; se publicó el estado medido sin diagnóstico."
             )
         )
+        actualizarSesionTrasTurno(sesionId, resultado.reply?.modelSelector, resultado.runtime)
     }
 
-    suspend fun executeQuickActionCheckMemory() {
+    suspend fun executeQuickActionCheckMemory() = chatTurnMutex.withLock {
+        val sesionId = _sesionActiva.value
         val time = horaLocal()
         val memories = _memories.value
         val tokensEstimadosMemoria = memories.sumOf { it.tokenCount }
@@ -1285,16 +1486,19 @@ class ClawEngine(
             .joinToString("\n") { " - [${it.category}] ${it.key}: ${it.value.take(160)} (≈${it.tokenCount} tokens)" }
 
         val qaBubbleId = UUID.randomUUID().toString()
-        val (memText, succeeded) = askModelStreamingInto(bubbleId = qaBubbleId,
+        val resultado = askModelStreamingInto(bubbleId = qaBubbleId,
+            sesionId = sesionId,
             actionLabel = "Comprobar memoria",
             prompt = "Informa al usuario sobre la memoria de trabajo de CLAW usando únicamente estos " +
                     "datos reales. No menciones almacenes vectoriales, tasas ni estados que no aparezcan " +
                     "aquí:\n\n$memorySnapshot",
             measuredFallback = "🧠 [Comprobación de Memoria] $memorySnapshot"
         )
+        val (memText, succeeded) = resultado
 
         publishQuickActionResult(
             taskIdPrefix = "task-quick-mem",
+            sesionId = sesionId,
             streamedBubbleId = qaBubbleId,
             chatText = memText,
             taskTitle = "Comprobar Memoria de Trabajo",
@@ -1304,10 +1508,11 @@ class ClawEngine(
             succeeded = succeeded,
             taskLogs = listOf(
                 "[$time] Verificando ${memories.size} elementos reales de memoria (≈$tokensEstimadosMemoria tokens estimados)...",
-                if (succeeded) "[$time] Informe generado por '${_ollamaConfig.value.modelName}'."
+                if (succeeded) "[$time] Informe generado por '${resultado.runtime?.modeloUsado ?: _ollamaConfig.value.modelName}'."
                 else "[$time] El runtime local no respondió; se publicó el inventario real."
             )
         )
+        actualizarSesionTrasTurno(sesionId, resultado.reply?.modelSelector, resultado.runtime)
     }
 
     fun addFileAttachment(fileName: String, fileType: String, sizeKb: Int, summary: String) {
@@ -1353,30 +1558,35 @@ class ClawEngine(
             )
             return false
         }
-        val modeloPrevio = _ollamaConfig.value.modelName
-        _ollamaConfig.update {
-            it.copy(
+        synchronized(this) {
+            val previo = _ollamaConfig.value
+            val proveedorNuevo = proveedor ?: previo.proveedor
+            val mismoOrigen = proveedorNuevo == previo.proveedor && mismoOrigenHttp(previo.hostUrl, hostUrl)
+            val candidata = previo.copy(
                 hostUrl = hostUrl,
                 modelName = modelName,
                 openClawWebhookUrl = webhookUrl,
                 useOnDeviceLiteRTFallback = useFallback,
-                proveedor = proveedor ?: it.proveedor,
-                // Una clave vacia es valida (muchos endpoints locales no autentican), asi que
-                // solo se pisa cuando el llamador dijo explicitamente cual quiere.
-                apiKey = apiKey ?: it.apiKey,
-                // Cambiar de proveedor invalida cualquier "conectado" anterior: la medicion
-                // corresponde al backend viejo, no a este.
-                isConnected = if (proveedor != null && proveedor != it.proveedor) false else it.isConnected
+                proveedor = proveedorNuevo,
+                // Una credencial pertenece a su origen: cambiarlo sin clave explícita la retira,
+                // en vez de reenviarla al host o proveedor nuevo. Una clave vacía explícita sí vale.
+                apiKey = apiKey ?: if (mismoOrigen) previo.apiKey else ""
             )
-        }
-        configStore.save(_ollamaConfig.value)
-        // El widget muestra el modelo leyendolo de las preferencias, pero solo se redibuja cuando
-        // el sistema lo llama. Sin este evento el rotulo queda viejo hasta el siguiente ciclo de
-        // actualizacion del launcher, que puede ser media hora.
-        if (_ollamaConfig.value.modelName != modeloPrevio) {
-            com.example.clawcode.core.EventBus.tryPublish(
-                com.example.clawcode.core.AppEvent.ModelChanged(_ollamaConfig.value.modelName)
-            )
+            val cambioDeRuntime = identidadRuntime(previo) != identidadRuntime(candidata)
+            val nueva = if (cambioDeRuntime) candidata.copy(isConnected = false) else candidata
+            _ollamaConfig.value = nueva
+            if (cambioDeRuntime) {
+                _hardwareTelemetry.update { it.copy(tokensPerSecond = 0f, totalContextTokens = 0) }
+            }
+            configStore.save(nueva)
+            // El widget muestra el modelo leyendolo de las preferencias, pero solo se redibuja cuando
+            // el sistema lo llama. Sin este evento el rotulo queda viejo hasta el siguiente ciclo de
+            // actualizacion del launcher, que puede ser media hora.
+            if (nueva.modelName != previo.modelName) {
+                com.example.clawcode.core.EventBus.tryPublish(
+                    com.example.clawcode.core.AppEvent.ModelChanged(nueva.modelName)
+                )
+            }
         }
         return true
     }
@@ -1385,7 +1595,7 @@ class ClawEngine(
         phoneName: String,
         messageText: String,
         mobileActionEngine: MobileActionEngine
-    ) {
+    ) = chatTurnMutex.withLock {
         val time = horaLocal()
         val (actionName, params) = mobileActionEngine.parseNaturalLanguageToFunctionCall(messageText)
         val (success, actionResult) = mobileActionEngine.executeActionIntent(actionName, params)
@@ -1393,7 +1603,7 @@ class ClawEngine(
         // El puente de WhatsApp no está abierto en esta build: no entra ningún payload real y no
         // sale nada del teléfono. Lo que sí ocurre de verdad es el turno contra el runtime local,
         // así que eso es lo que se guarda en la bandeja de la demo.
-        val (modelReply, modelAnswered) = askModelWithRealContext(
+        val modelResult = askModelWithRealContext(
             actionLabel = "mensaje entrante (demo)",
             prompt = "Mensaje de la demo del puente, atribuido a '$phoneName': \"$messageText\".\n" +
                     (if (success) "Acción del sistema ejecutada: $actionName con $params. Resultado: $actionResult"
@@ -1412,9 +1622,9 @@ class ClawEngine(
             content = messageText,
             timestamp = time,
             actionTriggered = if (success) actionName else "",
-            responseSent = if (modelAnswered) {
+            responseSent = if (modelResult.answered) {
                 "NO ENVIADA por WhatsApp (ninguna conexión abierta). El runtime local " +
-                        "'${_ollamaConfig.value.modelName}' respondió: ${modelReply.take(180)}"
+                        "'${modelResult.reply?.model ?: modelResult.runtime?.modeloUsado ?: _ollamaConfig.value.modelName}' respondió: ${modelResult.text.take(180)}"
             } else {
                 "NO ENVIADA: sin runtime local y sin puente de WhatsApp."
             }
@@ -1428,7 +1638,7 @@ class ClawEngine(
             sender = "OpenClawBridge",
             message = "[WHATSAPP_DEMO_LOCAL] Mensaje de '$phoneName' procesado sólo localmente: " +
                     "acción=$actionName ejecutada=$success ($actionResult) | " +
-                    (if (modelAnswered) "respuesta del modelo '${_ollamaConfig.value.modelName}'"
+                    (if (modelResult.answered) "respuesta del modelo '${modelResult.reply?.model ?: modelResult.runtime?.modeloUsado ?: _ollamaConfig.value.modelName}'"
                      else "sin respuesta del runtime") +
                     " | Ningún payload salió del teléfono."
         )
@@ -1438,7 +1648,7 @@ class ClawEngine(
     suspend fun runAsyncAgentTaskLoop(
         prompt: String,
         mobileActionEngine: MobileActionEngine
-    ) {
+    ) = chatTurnMutex.withLock {
         val time = horaLocal()
         val taskId = "task-" + UUID.randomUUID().toString().take(6)
 
@@ -1506,12 +1716,14 @@ class ClawEngine(
             "Acción '$actionName' NO ejecutada. Motivo: $resultMsg. " +
                     "Ningún modelo revisó la tarea porque el runtime local no respondió."
         }
-        val (modelText, modelAnswered) = askModelWithRealContext(
+        val modelResult = askModelWithRealContext(
             actionLabel = "Bucle asíncrono",
             prompt = modelPrompt,
             measuredFallback = measuredFallback,
             turnLabel = "Bucle asíncrono"
         )
+        val modelText = modelResult.text
+        val modelAnswered = modelResult.answered
         val time3 = horaLocal()
         val finalStatus = if (success) TaskStatus.COMPLETED else TaskStatus.ERROR
         val finalProgress = when {
@@ -1541,8 +1753,10 @@ class ClawEngine(
             }
         }
 
-        val runtimeLabel = "${nombreProveedorActivo()} ${_ollamaConfig.value.hostUrl} " +
-                "(modelo '${_ollamaConfig.value.modelName}')"
+        val runtimeDelModelo = modelResult.runtime
+        val runtimeLabel = "${runtimeDelModelo?.cliente?.nombre ?: nombreProveedorActivo()} " +
+                "${runtimeDelModelo?.config?.hostUrl ?: _ollamaConfig.value.hostUrl} " +
+                "(modelo '${modelResult.reply?.model ?: runtimeDelModelo?.modeloUsado ?: _ollamaConfig.value.modelName}')"
         val consoleLog = ConsoleLog(
             id = UUID.randomUUID().toString(),
             timestamp = time3,
@@ -1593,7 +1807,7 @@ class ClawEngine(
      * log; ahora hay un ejecutor real: la acción del SO (si el motor está disponible) y el turno
      * de inferencia contra el proveedor configurado.
      */
-    suspend fun runTask(taskId: String, mobileActionEngine: MobileActionEngine?): Boolean {
+    suspend fun runTask(taskId: String, mobileActionEngine: MobileActionEngine?): Boolean = chatTurnMutex.withLock {
         val tarea = _tasks.value.firstOrNull { it.id == taskId }
         if (tarea == null) {
             appendConsoleLog("TASK_EXECUTOR", "[NO EXISTE] No hay ninguna tarea con el id '$taskId'.")
@@ -1616,7 +1830,7 @@ class ClawEngine(
         }
         recalculateStats()
         ejecutarTarea(taskId, tarea.title, mobileActionEngine)
-        return true
+        true
     }
 
     fun completeTask(taskId: String) {
@@ -1648,7 +1862,7 @@ class ClawEngine(
         }
     }
 
-    suspend fun compactMemory() {
+    suspend fun compactMemory() = chatTurnMutex.withLock {
         // Antes esto dormía 1,2 s y multiplicaba el conteo por 0,45: publicaba un ahorro que ningún
         // texto reflejaba. Ahora llama de verdad al proveedor configurado y, si no responde, no
         // toca la bóveda y dice por qué.
@@ -1666,10 +1880,11 @@ class ClawEngine(
             }
 
             val config = _ollamaConfig.value
+            val runtime = RuntimeTurno(config, cerebroActivo(config))
             val original = pendientes.sumOf { it.tokenCount }
             val textoPendiente = pendientes.joinToString("\n") { "${it.key}: ${it.value}" }
 
-            val resumen = cerebroActivo().chat(
+            val resumen = runtime.cliente.chat(
                 OllamaChatRequest(
                     hostUrl = config.hostUrl,
                     model = config.modelName,
@@ -1687,7 +1902,7 @@ class ClawEngine(
             if (resumen.isFailure) {
                 appendConsoleLog(
                     "MEMORY_COMPACT",
-                    "[FALLIDA] El proveedor '${cerebroActivo().nombre}' no respondió: " +
+                    "[FALLIDA] El proveedor '${runtime.cliente.nombre}' no respondió: " +
                         "${resumen.exceptionOrNull()?.message}. Las ${pendientes.size} entradas siguen " +
                         "con su texto y su conteo original ($original tokens); no se liberó nada."
                 )
@@ -1731,7 +1946,7 @@ class ClawEngine(
             recalculateStats()
             appendConsoleLog(
                 "MEMORY_COMPACT",
-                "[HECHO] ${pendientes.size} entradas resumidas por '${cerebroActivo().nombre}' en 1. " +
+                "[HECHO] ${pendientes.size} entradas resumidas por '${runtime.cliente.nombre}' en 1. " +
                     "Tokens: $original -> ${stats.value.totalMemoryTokens} (recalculados sobre el texto " +
                     "guardado, no multiplicados)."
             )
@@ -1828,10 +2043,10 @@ class ClawEngine(
     private fun bridgeStatusReport(): String {
         val config = _ollamaConfig.value
         val measuredTps = _hardwareTelemetry.value.tokensPerSecond
-        val runtimeState = if (measuredTps > 0f) {
-            "respondió en el último turno medido (${"%.2f".format(measuredTps)} t/s)"
+        val runtimeState = if (measuredTps.isFinite() && measuredTps > 0f) {
+            "respondió en el último turno medido (${throughputTexto(measuredTps)})"
         } else {
-            "sin medir todavía: ningún turno ha consultado al runtime en esta sesión"
+            "sin medir todavía: el runtime no informó tokens/s"
         }
         return "[PUENTE OPENCLAW WHATSAPP]\n" +
                 " • Webhook configurado: ${config.openClawWebhookUrl}\n" +
@@ -1844,10 +2059,11 @@ class ClawEngine(
      * La prueba del puente ya no finge un 200 OK: deja claro que no viaja ningún payload y ejecuta
      * lo que sí existe, un turno real contra el runtime local, con su latencia y throughput medidos.
      */
-    private suspend fun runBridgeTurnProbe(): String {
+    private suspend fun runBridgeTurnProbe(): String = chatTurnMutex.withLock {
         val config = _ollamaConfig.value
+        val runtime = RuntimeTurno(config, cerebroActivo(config))
         val modfile = _jarvisModfile.value
-        val result = cerebroActivo().chat(
+        val result = runtime.cliente.chat(
             OllamaChatRequest(
                 hostUrl = config.hostUrl,
                 model = config.modelName,
@@ -1865,7 +2081,7 @@ class ClawEngine(
                 result.fold(
                     onSuccess = { reply ->
                         " • Turno real ejecutado contra '${reply.model}' en ${config.hostUrl}: " +
-                                "${reply.latencyMs} ms, ${"%.2f".format(reply.tokensPerSecond)} t/s.\n" +
+                                "${reply.latencyMs} ms, ${throughputTexto(reply.tokensPerSecond)}.\n" +
                                 " • Lo que respondió el modelo: ${reply.text.take(200)}"
                     },
                     onFailure = { error ->
@@ -1884,7 +2100,7 @@ class ClawEngine(
         val probe = if (config.proveedor == OllamaConfig.PROVEEDOR_OLLAMA) {
             hostProbeClient.listCompletionModels(config.hostUrl)
         } else {
-            cerebroActivo().listCompletionModels(config.hostUrl)
+            cerebroActivo(config).listCompletionModels(config.hostUrl)
         }
         val elapsedMs = System.currentTimeMillis() - startedAt
         val localModels = probe.getOrNull()?.filterNot { it.isCloudStub }.orEmpty()
@@ -1910,9 +2126,9 @@ class ClawEngine(
         } ?: " • Modelo configurado '${config.modelName}': sin comprobar (el servidor no respondió)"
 
         val measuredTps = _hardwareTelemetry.value.tokensPerSecond
-        val inferenceLine = " • Última inferencia medida: " +
-                if (measuredTps > 0f) "%.2f t/s vía $etiqueta".format(measuredTps)
-                else "ninguna todavía (no se ha enviado ningún turno)"
+        val inferenceLine = " • Última inferencia: " +
+                if (measuredTps.isFinite() && measuredTps > 0f) "${throughputTexto(measuredTps)} vía $etiqueta"
+                else "sin medir (el runtime no informó tokens/s)"
 
         val webhookLine = " • Webhook OpenClaw: " +
                 if (config.openClawWebhookUrl.isNotBlank()) config.openClawWebhookUrl
@@ -1945,7 +2161,7 @@ class ClawEngine(
         "[DIAGNOSTIC REPORT]\n" +
         " • Model Engine REAL: ${_ollamaConfig.value.modelName} @ ${_ollamaConfig.value.hostUrl} " +
         "(${if (runtimeConfirmadoPorInferencia()) "runtime confirmado por inferencia previa" else "sin inferencia confirmada todavía"})\n" +
-        " • Throughput medido: ${"%.2f".format(_hardwareTelemetry.value.tokensPerSecond)} t/s\n" +
+        " • Throughput medido: ${throughputTexto(_hardwareTelemetry.value.tokensPerSecond)}\n" +
         " • WhatsApp Bridge: Webhook ${_ollamaConfig.value.openClawWebhookUrl.ifBlank { "no configurado" }} " +
         "(la app no abre su propio socket: lo recibe el servidor OpenClaw)\n" +
         " • Mobile Action Intents: dispatcher cableado en el motor; si un turno lo usó, aparece en la consola\n" +
@@ -1968,8 +2184,6 @@ class ClawEngine(
             message = trimmed
         )
         _consoleLogs.update { it + userLog }
-
-        delay(300)
 
         val commandSender = when {
             lower.startsWith("/sys") || lower.startsWith("sys") -> "SystemEngine"
@@ -2133,8 +2347,9 @@ class ClawEngine(
      * "openai-compatible" se construye ese cliente y ya está, y si pide cualquier otra cadena
      * (un valor viejo, editado a mano) se usa el de fábrica en vez de adivinar un proveedor.
      */
-    private fun cerebroActivo(): ProveedorInferencia {
-        val config = _ollamaConfig.value
+    private fun cerebroActivo(): ProveedorInferencia = cerebroActivo(_ollamaConfig.value)
+
+    private fun cerebroActivo(config: OllamaConfig): ProveedorInferencia {
         if (config.proveedor != OllamaConfig.PROVEEDOR_OPENAI && config.proveedor != OllamaConfig.PROVEEDOR_SAGE) {
             return ollamaClient
         }
@@ -2149,7 +2364,8 @@ class ClawEngine(
                 OpenAiCompatibleClient(
                     apiKey = config.apiKey,
                     connectTimeoutSeconds = 10,
-                    readTimeoutSeconds = 240
+                    readTimeoutSeconds = 240,
+                    apiKeyHostUrl = config.hostUrl
                 )
             }
             cerebroAlterno = nuevo

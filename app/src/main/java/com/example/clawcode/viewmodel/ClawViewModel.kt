@@ -12,7 +12,19 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-class ClawViewModel(application: Application) : AndroidViewModel(application) {
+class ClawViewModel private constructor(
+    application: Application,
+    private val memoryStore: com.example.clawcode.core.memory.MemoryStore
+) : AndroidViewModel(application) {
+
+    constructor(application: Application) : this(application, com.example.clawcode.core.memory.memoryStorePara(application))
+
+    companion object {
+        internal fun paraVerificacion(
+            application: Application,
+            memoryStore: com.example.clawcode.core.memory.MemoryStore
+        ) = ClawViewModel(application, memoryStore)
+    }
 
     // Declarado antes que `engine`: ClawEngine carga el historial en su `init`, y el número de
     // registros descartados en ESA lectura es lo que se consulta más abajo. Si el store se creara
@@ -29,11 +41,6 @@ class ClawViewModel(application: Application) : AndroidViewModel(application) {
         sesionesStore = sesionesStore
     )
     val mobileActionEngine = MobileActionEngine(application.applicationContext)
-
-    // Bóveda de memoria en disco. Room bloquea durante la llamada, así que este ViewModel es el
-    // único que la toca y siempre desde Dispatchers.IO: el motor no persiste por su cuenta, porque
-    // addMemory() se invoca desde el hilo de la interfaz.
-    private val memoryStore = com.example.clawcode.core.memory.memoryStorePara(application)
 
     val tasks = engine.tasks.stateIn(
         viewModelScope,
@@ -157,8 +164,8 @@ class ClawViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
-        // 1) Cargar la bóveda guardada. Si la lectura falla se informa en consola: sin eso, la
-        // pantalla mostraría "Bóveda vacía" y eso se leería como "no había nada guardado".
+        // El collector no puede arrancar antes de load(): su emisión inicial vacía borraría la
+        // bóveda persistida. Si la lectura falla tampoco se escribe, para no destruir datos no leídos.
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 engine.hidratarMemoria(memoryStore.load())
@@ -166,13 +173,9 @@ class ClawViewModel(application: Application) : AndroidViewModel(application) {
                 throw cancelled
             } catch (error: Exception) {
                 engine.informarFalloCargaMemoria(error.message ?: error.javaClass.simpleName)
+                return@launch
             }
-        }
 
-        // 2) Guardar cada vez que cambia la bóveda (añadir, compactar). El collector corre en IO
-        // porque el adaptador de Room bloquea. Se suscribe después de la carga, así que el primer
-        // evento suele reescribir lo recién leído: es inocuo y mantiene un único camino de escritura.
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             engine.memories.collect { actuales ->
                 try {
                     memoryStore.saveAll(actuales)

@@ -13,7 +13,6 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,15 +58,7 @@ fun TasksScreen(viewModel: ClawViewModel) {
             TabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = palette.background,
-                contentColor = palette.primary,
-                indicator = { tabPositions ->
-                    if (selectedTab < tabPositions.size) {
-                        TabRowDefaults.Indicator(
-                            Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
-                            color = palette.primary
-                        )
-                    }
-                }
+                contentColor = palette.primary
             ) {
                 tabs.forEachIndexed { index, title ->
                     Tab(

@@ -2,6 +2,8 @@ package com.example.clawcode.engine
 
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.net.URI
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +29,25 @@ import okhttp3.RequestBody.Companion.toRequestBody
 
 private val OPENAI_JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
+internal fun origenHttpNormalizado(url: String): String? = runCatching {
+    val uri = URI(url.trim())
+    val esquema = uri.scheme?.lowercase(Locale.ROOT) ?: return@runCatching null
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return@runCatching null
+    if (esquema != "http" && esquema != "https") return@runCatching null
+    val puerto = when (uri.port) {
+        -1 -> if (esquema == "https") 443 else 80
+        in 1..65535 -> uri.port
+        else -> return@runCatching null
+    }
+    "$esquema://$host:$puerto"
+}.getOrNull()
+
+internal fun mismoOrigenHttp(primero: String, segundo: String): Boolean {
+    val origenPrimero = origenHttpNormalizado(primero)
+    val origenSegundo = origenHttpNormalizado(segundo)
+    return origenPrimero != null && origenPrimero == origenSegundo
+}
+
 /** Error del proveedor compatible con OpenAI. Se propaga a la consola con la causa real. */
 class OpenAiInferenceException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
@@ -47,7 +68,8 @@ class OpenAiInferenceException(message: String, cause: Throwable? = null) : Exce
 class OpenAiCompatibleClient(
     private val apiKey: String = "",
     private val connectTimeoutSeconds: Long = 10,
-    private val readTimeoutSeconds: Long = 240
+    private val readTimeoutSeconds: Long = 240,
+    private val apiKeyHostUrl: String? = null
 ) : ProveedorInferencia {
 
     override val nombre: String = "openai-compatible"
@@ -64,8 +86,12 @@ class OpenAiCompatibleClient(
             .build()
     }
 
-    private fun cabeceraAuth(builder: Request.Builder): Request.Builder =
-        if (apiKey.isBlank()) builder else builder.header("Authorization", "Bearer $apiKey")
+    private fun cabeceraAuth(builder: Request.Builder, url: String): Request.Builder =
+        if (apiKey.isBlank() || (apiKeyHostUrl != null && !mismoOrigenHttp(apiKeyHostUrl, url))) {
+            builder
+        } else {
+            builder.header("Authorization", "Bearer $apiKey")
+        }
 
     override suspend fun chat(
         request: OllamaChatRequest,
@@ -127,7 +153,8 @@ class OpenAiCompatibleClient(
             Request.Builder()
                 .url(url)
                 .header("Accept", "text/event-stream, application/json")
-                .post(payload.toString().toRequestBody(OPENAI_JSON_MEDIA))
+                .post(payload.toString().toRequestBody(OPENAI_JSON_MEDIA)),
+            url
         ).build()
 
         val startedAt = System.currentTimeMillis()
@@ -216,7 +243,8 @@ class OpenAiCompatibleClient(
             try {
                 val url = hostUrl.trim().trimEnd('/') + "/v1/models"
                 val httpRequest = cabeceraAuth(
-                    Request.Builder().url(url).header("Accept", "application/json")
+                    Request.Builder().url(url).header("Accept", "application/json"),
+                    url
                 ).build()
 
                 httpClient.newCall(httpRequest).execute().use { response ->

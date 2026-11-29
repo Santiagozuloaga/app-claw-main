@@ -4,6 +4,12 @@ import android.content.Context
 import com.example.clawcode.core.storage.InMemoryOllamaConfigStore
 import com.example.clawcode.engine.ClawEngine
 import com.example.clawcode.engine.MobileActionEngine
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 
 /**
@@ -27,9 +33,9 @@ private const val WEBHOOK = "https://api.openclaw.io/v1/whatsapp/webhook"
 private const val MODEL = "qwen2.5:0.5b"
 private const val FALLBACK_MARK = "[Runtime local sin respuesta]"
 
-private fun chatWith(host: String, prompt: String): Pair<ClawEngine, String> {
+private fun chatWith(host: String, prompt: String, model: String = MODEL): Pair<ClawEngine, String> {
     val engine = ClawEngine(configStore = InMemoryOllamaConfigStore())
-    engine.updateOllamaConfig(host, MODEL, WEBHOOK, false)
+    engine.updateOllamaConfig(host, model, WEBHOOK, false)
     runBlocking { engine.sendChatMessage(prompt, null, null, MobileActionEngine(Context())) }
     val reply = engine.chatMessages.value.lastOrNull { it.sender == "JARVIS" }?.text.orEmpty()
     return engine to reply
@@ -38,22 +44,138 @@ private fun chatWith(host: String, prompt: String): Pair<ClawEngine, String> {
 private fun sample(text: String) = text.replace("\n", " | ").take(230)
 
 fun main() {
-    println("=== HH-1: los hosts locales que la app autoriza responden de verdad ===")
-    val (e4, r4) = chatWith("http://127.0.0.1:11434", "Responde solo con la palabra CUATRO.")
-    check("127.0.0.1 hace inferencia real", !r4.contains(FALLBACK_MARK),
-        "respuesta=${sample(r4)}")
-    check("el host usado queda registrado en la inferencia",
-        e4.consoleLogs.value.any { it.message.contains("Inferencia REAL vía Ollama http://127.0.0.1:11434") },
-        e4.consoleLogs.value.lastOrNull { it.message.contains("Inferencia REAL") }?.message?.take(150) ?: "ninguno")
+    println("=== HH-0: la sonda live sólo omite si no hay conectividad ===")
+    val executor = java.util.concurrent.Executors.newFixedThreadPool(5) { runnable ->
+        Thread(runnable).apply { isDaemon = true }
+    }
+    val sonda = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+        createContext("/ok/api/tags") { exchange ->
+            val body = """{"models":[{"name":"modelo-prueba","size":10485760,"capabilities":["completion"]}]}"""
+                .toByteArray(Charsets.UTF_8)
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        createContext("/http500/api/tags") { exchange ->
+            val body = "fallo real del servidor".toByteArray(Charsets.UTF_8)
+            exchange.sendResponseHeaders(500, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        createContext("/jsonmalo/api/tags") { exchange ->
+            val body = "{no es JSON".toByteArray(Charsets.UTF_8)
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        createContext("/vacio/api/tags") { exchange ->
+            val body = """{"models":[]}""".toByteArray(Charsets.UTF_8)
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        createContext("/solo-cloud/api/tags") { exchange ->
+            val body = """{"models":[{"name":"nube:cloud","size":1,"capabilities":["completion"]}]}"""
+                .toByteArray(Charsets.UTF_8)
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        createContext("/lento/api/tags") { exchange ->
+            try {
+                Thread.sleep(6_000L)
+            } catch (_: InterruptedException) {
+                exchange.close()
+                return@createContext
+            }
+            val body = """{"models":[]}""".toByteArray(Charsets.UTF_8)
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        setExecutor(executor)
+        start()
+    }
+    val baseSonda = "http://127.0.0.1:${sonda.address.port}"
+    try {
+        runBlocking {
+            val puertoCerrado = ServerSocket(0).use { it.localPort }
+            val ausente = primerModeloLocalInfo("http://127.0.0.1:$puertoCerrado")
+            check("un puerto sin listener produce null y permite SKIP", ausente == null,
+                "modelo=${ausente?.name}")
 
-    val (el, rl) = chatWith("http://localhost:11434", "Responde solo con la palabra CINCO.")
-    check("'localhost' también hace inferencia real (no sólo la IP literal)",
-        !rl.contains(FALLBACK_MARK), "respuesta=${sample(rl)}")
-    check("localhost no dispara ningún aviso engañoso",
-        !rl.contains("ℹ️"), "sin pista appended")
-    check("la telemetría refleja la medición real de ese turno",
-        el.hardwareTelemetry.value.tokensPerSecond > 0f,
-        "tps=${el.hardwareTelemetry.value.tokensPerSecond}")
+            val disponible = primerModeloLocalInfo("$baseSonda/ok")
+            check("una respuesta válida devuelve el modelo local detectado",
+                disponible?.name == "modelo-prueba", "modelo=${disponible?.name}")
+
+            val error500 = runCatching { primerModeloLocalInfo("$baseSonda/http500") }.exceptionOrNull()
+            check("HTTP 500 hace fallar la sonda en vez de ocultarla como SKIP",
+                error500 != null && error500.message?.contains("Ollama HTTP 500") == true,
+                "error=${error500?.message?.take(180)}")
+
+            val errorJson = runCatching { primerModeloLocalInfo("$baseSonda/jsonmalo") }.exceptionOrNull()
+            check("JSON inválido hace fallar la sonda en vez de ocultarla como SKIP",
+                errorJson != null && errorJson.message?.contains("no incluye 'models'") == true,
+                "error=${errorJson?.message?.take(180)}")
+
+            val errorVacio = runCatching { primerModeloLocalInfo("$baseSonda/vacio") }.exceptionOrNull()
+            check("un catálogo vacío hace fallar la sonda en vez de ocultarla como SKIP",
+                errorVacio?.message?.contains("ningún modelo local utilizable") == true,
+                "error=${errorVacio?.message?.take(180)}")
+
+            val errorCloud = runCatching { primerModeloLocalInfo("$baseSonda/solo-cloud") }.exceptionOrNull()
+            check("un catálogo con sólo stubs cloud también hace fallar la sonda",
+                errorCloud?.message?.contains("ningún modelo local utilizable") == true,
+                "error=${errorCloud?.message?.take(180)}")
+
+            val servidorReset = ServerSocket(0)
+            thread(isDaemon = true, start = true) {
+                runCatching {
+                    repeat(3) {
+                        servidorReset.accept().use { socket ->
+                            socket.setSoLinger(true, 0)
+                        }
+                    }
+                }
+            }
+            try {
+                val errorReset = runCatching {
+                    primerModeloLocalInfo("http://127.0.0.1:${servidorReset.localPort}")
+                }.exceptionOrNull()
+                val causasReset = generateSequence(errorReset) { it.cause }.toList()
+                check("un reset de conexión no se confunde con runtime ausente",
+                    causasReset.any { it is SocketException } && causasReset.none { it is java.net.ConnectException },
+                    "error=${errorReset?.message?.take(180)}")
+            } finally {
+                servidorReset.close()
+            }
+
+            val errorLento = runCatching { primerModeloLocalInfo("$baseSonda/lento") }.exceptionOrNull()
+            val causasLentas = generateSequence(errorLento) { it.cause }.toList()
+            check("un timeout de lectura hace fallar la sonda en vez de ocultarla como SKIP",
+                causasLentas.any { it is SocketTimeoutException },
+                "error=${errorLento?.message?.take(180)}")
+        }
+    } finally {
+        sonda.stop(0)
+        executor.shutdownNow()
+    }
+
+    val liveModel = runBlocking { primerModeloLocal() }
+    println("=== HH-1: los hosts locales que la app autoriza responden de verdad ===")
+    if (liveModel == null) {
+        omitirLive("HH-1", "sin Ollama real en 127.0.0.1:11434")
+    } else {
+        val (e4, r4) = chatWith("http://127.0.0.1:11434", "Responde solo con la palabra CUATRO.", liveModel)
+        check("127.0.0.1 hace inferencia real", !r4.contains(FALLBACK_MARK),
+            "respuesta=${sample(r4)}")
+        check("el host usado queda registrado en la inferencia",
+            e4.consoleLogs.value.any { it.message.contains("Inferencia REAL vía Ollama http://127.0.0.1:11434") },
+            e4.consoleLogs.value.lastOrNull { it.message.contains("Inferencia REAL") }?.message?.take(150) ?: "ninguno")
+
+        val (el, rl) = chatWith("http://localhost:11434", "Responde solo con la palabra CINCO.", liveModel)
+        check("'localhost' también hace inferencia real (no sólo la IP literal)",
+            !rl.contains(FALLBACK_MARK), "respuesta=${sample(rl)}")
+        check("localhost no dispara ningún aviso engañoso",
+            !rl.contains("ℹ️"), "sin pista appended")
+        check("la telemetría refleja la medición real de ese turno",
+            el.hardwareTelemetry.value.tokensPerSecond > 0f,
+            "tps=${el.hardwareTelemetry.value.tokensPerSecond}")
+    }
 
     println()
     println("=== HH-2: loopback IPv6 -> Ollama de fábrica no escucha ahí ===")
@@ -124,7 +246,7 @@ fun main() {
 
     println()
     println("=== HH-6: la pista ofrece el túnel adb como vía sin recompilar ===")
-    val (eT, rT) = chatWith("http://192.168.20.30:11434", "Responde solo con la palabra DIEZ.")
+    val (eT, rT) = chatWith("http://192.0.2.8:11434", "Responde solo con la palabra DIEZ.")
     check("el host LAN no local sigue explicando las dos condiciones",
         rT.contains("network_security_config.xml") && rT.contains("OLLAMA_HOST"), sample(rT))
     check("y añade el túnel por USB, que no exige recompilar ni abrir la LAN",
@@ -141,4 +263,5 @@ fun main() {
 
     println()
     println(if (failures == 0) "RESULTADO HOSTHINTS: 0 FAIL" else "RESULTADO HOSTHINTS: $failures FAIL")
+    if (failures != 0) kotlin.system.exitProcess(1)
 }

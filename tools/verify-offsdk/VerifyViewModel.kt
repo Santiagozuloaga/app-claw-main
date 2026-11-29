@@ -67,6 +67,7 @@ private suspend fun awaitNewJarvisReply(vm: ClawViewModel, knownIds: Set<String>
 }
 
 fun main() = runBlocking {
+    val liveModel = primerModeloLocal()
     println("=== VM-1: ClawViewModel real compila y construye con PrefsOllamaConfigStore ===")
     val vm = ClawViewModel(Application())
     check("ClawViewModel(Application()) se construye", true, "sin error de compilación ni de runtime")
@@ -102,32 +103,42 @@ fun main() = runBlocking {
     println("=== VM-3: el chat enviado a través del ViewModel hace inferencia REAL ===")
     val seedIds = vm.chatMessages.value.filter { it.sender == "JARVIS" }.map { it.id }.toSet()
     check("el saludo semilla de la app está presente", seedIds.isNotEmpty(), "ids semilla=$seedIds")
-    vm.sendChatMessage("Responde únicamente con la palabra PUENTE.")
-    val reply = awaitNewJarvisReply(vm, seedIds)
-    println("    respuesta: ${reply?.take(200)}")
-    check("el ViewModel devuelve una respuesta del modelo", !reply.isNullOrBlank(),
-        "len=${reply?.length}")
-    check("no es ninguna respuesta simulada hardcodeada",
-        reply != null && !SIMULATED_TEMPLATES.any { reply.contains(it) }, "sin plantilla")
-    // El turno termina cuando se apaga chatAwaitingRuntime, pero el log de consola y la telemetría
-    // se escriben justo después: leídos de una sola disparan FAIL intermitentes bajo carga.
-    awaitUntil { vm.consoleLogs.value.any { it.message.contains("Inferencia REAL vía Ollama") } }
-    val realLog = vm.consoleLogs.value.filter { it.message.contains("Inferencia REAL vía Ollama") }
-    check("queda registrada la inferencia real", realLog.isNotEmpty(),
-        realLog.lastOrNull()?.message?.take(160) ?: "ninguno")
-    awaitUntil { vm.ollamaConfig.value.isConnected }
-    check("el runtime figura como conectado", vm.ollamaConfig.value.isConnected,
-        "isConnected=${vm.ollamaConfig.value.isConnected}")
-    awaitUntil { vm.hardwareTelemetry.value.tokensPerSecond > 0f }
-    val tps = vm.hardwareTelemetry.value.tokensPerSecond
-    check("la telemetría de t/s sale de la medición real", tps > 0f, "tps=$tps")
+    if (liveModel == null) {
+        omitirLive("VM-3", "sin Ollama real en 127.0.0.1:11434")
+    } else {
+        vm.updateOllamaConfig(
+            hostUrl = "http://127.0.0.1:11434",
+            modelName = liveModel,
+            webhookUrl = "https://api.openclaw.io/v1/whatsapp/webhook",
+            useFallback = true
+        )
+        vm.sendChatMessage("Responde únicamente con la palabra PUENTE.")
+        val reply = awaitNewJarvisReply(vm, seedIds)
+        println("    respuesta: ${reply?.take(200)}")
+        check("el ViewModel devuelve una respuesta del modelo", !reply.isNullOrBlank(),
+            "len=${reply?.length}")
+        check("no es ninguna respuesta simulada hardcodeada",
+            reply != null && !SIMULATED_TEMPLATES.any { reply.contains(it) }, "sin plantilla")
+        // El turno termina cuando se apaga chatAwaitingRuntime, pero el log de consola y la telemetría
+        // se escriben justo después: leídos de una sola disparan FAIL intermitentes bajo carga.
+        awaitUntil { vm.consoleLogs.value.any { it.message.contains("Inferencia REAL vía Ollama") } }
+        val realLog = vm.consoleLogs.value.filter { it.message.contains("Inferencia REAL vía Ollama") }
+        check("queda registrada la inferencia real", realLog.isNotEmpty(),
+            realLog.lastOrNull()?.message?.take(160) ?: "ninguno")
+        awaitUntil { vm.ollamaConfig.value.isConnected }
+        check("el runtime figura como conectado", vm.ollamaConfig.value.isConnected,
+            "isConnected=${vm.ollamaConfig.value.isConnected}")
+        awaitUntil { vm.hardwareTelemetry.value.tokensPerSecond > 0f }
+        val tps = vm.hardwareTelemetry.value.tokensPerSecond
+        check("la telemetría de t/s sale de la medición real", tps > 0f, "tps=$tps")
+    }
 
     println()
     println("=== VM-4: un segundo ClawViewModel arranca con la config guardada ===")
     val vm2 = ClawViewModel(Application())
     check("sobrevive a un reinicio de la app",
         vm2.ollamaConfig.value.hostUrl == "http://127.0.0.1:11434" &&
-                vm2.ollamaConfig.value.modelName == "qwen2.5:0.5b",
+                vm2.ollamaConfig.value.modelName == vm.ollamaConfig.value.modelName,
         "${vm2.ollamaConfig.value.hostUrl} | ${vm2.ollamaConfig.value.modelName}")
     check("no se restaura una conectividad inventada",
         !vm2.ollamaConfig.value.isConnected, "isConnected=false hasta medir de nuevo")
@@ -196,32 +207,36 @@ fun main() = runBlocking {
     check("el bucle sigue sondeando después de fallar", loopSurvived,
         "sondeos totales=${HardwareTelemetryUtils.calls}")
 
-    vm3.updateOllamaConfig("http://127.0.0.1:11434", "qwen2.5:0.5b",
-        "https://api.openclaw.io/v1/whatsapp/webhook", false)
-    val seeds3 = vm3.chatMessages.value.filter { it.sender == "JARVIS" }.map { it.id }.toSet()
-    vm3.sendChatMessage("Responde únicamente con la palabra TELEMETRIA.")
-    val reply3 = awaitNewJarvisReply(vm3, seeds3)
-    check("con la telemetría fallando, el chat sigue respondiendo con un modelo real",
-        !reply3.isNullOrBlank() && !SIMULATED_TEMPLATES.any { reply3.contains(it) },
-        "${reply3?.take(80) ?: "sin respuesta"}")
+    if (liveModel == null) {
+        omitirLive("VM-6-live", "sin Ollama real en 127.0.0.1:11434")
+    } else {
+        vm3.updateOllamaConfig("http://127.0.0.1:11434", liveModel,
+            "https://api.openclaw.io/v1/whatsapp/webhook", false)
+        val seeds3 = vm3.chatMessages.value.filter { it.sender == "JARVIS" }.map { it.id }.toSet()
+        vm3.sendChatMessage("Responde únicamente con la palabra TELEMETRIA.")
+        val reply3 = awaitNewJarvisReply(vm3, seeds3)
+        check("con la telemetría fallando, el chat sigue respondiendo con un modelo real",
+            !reply3.isNullOrBlank() && !SIMULATED_TEMPLATES.any { reply3.contains(it) },
+            "${reply3?.take(80) ?: "sin respuesta"}")
 
-    // El motor es la fuente autoritativa de la medición. El flow espejo del ViewModel llega con
-    // retardo (stateIn), así que capturar ahí devolvía un valor viejo —0 o del turno anterior—
-    // que después "no se pisaba" y la aserción quedaba en el aire.
-    // La medición la escribe el motor al cerrar el turno; se aguarda a que exista antes de
-    // capturarla, si no el compare posterior parte de un 0.0 que sí cambia después.
-    awaitUntil(15_000) { vm3.engine.hardwareTelemetry.value.tokensPerSecond > 0f }
-    val tpsMeasured = vm3.engine.hardwareTelemetry.value.tokensPerSecond
-    check("la inferencia real deja una medición de t/s no nula", tpsMeasured > 0f, "tps=$tpsMeasured")
-    awaitUntil(30_000) { HardwareTelemetryUtils.calls.get() >= 5 }
-    awaitUntil(10_000) { vm3.hardwareTelemetry.value.tokensPerSecond == tpsMeasured }
-    check(
-        "un sondeo posterior no pisa los t/s medidos por la inferencia",
-        vm3.engine.hardwareTelemetry.value.tokensPerSecond == tpsMeasured &&
-                vm3.hardwareTelemetry.value.tokensPerSecond == tpsMeasured,
-        "motor=${vm3.engine.hardwareTelemetry.value.tokensPerSecond} " +
-                "espejo=${vm3.hardwareTelemetry.value.tokensPerSecond} tras ${HardwareTelemetryUtils.calls} sondeos"
-    )
+        // El motor es la fuente autoritativa de la medición. El flow espejo del ViewModel llega con
+        // retardo (stateIn), así que capturar ahí devolvía un valor viejo —0 o del turno anterior—
+        // que después "no se pisaba" y la aserción quedaba en el aire.
+        // La medición la escribe el motor al cerrar el turno; se aguarda a que exista antes de
+        // capturarla, si no el compare posterior parte de un 0.0 que sí cambia después.
+        awaitUntil(15_000) { vm3.engine.hardwareTelemetry.value.tokensPerSecond > 0f }
+        val tpsMeasured = vm3.engine.hardwareTelemetry.value.tokensPerSecond
+        check("la inferencia real deja una medición de t/s no nula", tpsMeasured > 0f, "tps=$tpsMeasured")
+        awaitUntil(30_000) { HardwareTelemetryUtils.calls.get() >= 5 }
+        awaitUntil(10_000) { vm3.hardwareTelemetry.value.tokensPerSecond == tpsMeasured }
+        check(
+            "un sondeo posterior no pisa los t/s medidos por la inferencia",
+            vm3.engine.hardwareTelemetry.value.tokensPerSecond == tpsMeasured &&
+                    vm3.hardwareTelemetry.value.tokensPerSecond == tpsMeasured,
+            "motor=${vm3.engine.hardwareTelemetry.value.tokensPerSecond} " +
+                    "espejo=${vm3.hardwareTelemetry.value.tokensPerSecond} tras ${HardwareTelemetryUtils.calls} sondeos"
+        )
+    }
 
     vm3Collectors.forEach { it.cancel() }
     vm3.viewModelScope.cancel()

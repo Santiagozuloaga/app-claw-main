@@ -16,16 +16,16 @@ private fun check(name: String, condition: Boolean, detail: String) {
     }
 }
 
-// Valores idénticos a los que usa la app por defecto (Models.kt: OllamaConfig / JarvisModfile)
 private const val HOST = "http://127.0.0.1:11434"
-private const val DEFAULT_MODEL = "qwen3.5:custom-claw"
-private const val REAL_LOCAL_MODEL = "qwen2.5:0.5b"
-private const val THINKING_MODEL = "qwen3.5:0.8B"
+private const val NONEXISTENT_MODEL = "claw-modelo-inexistente-para-prueba:latest"
 private val SYSTEM_PROMPT = """
     You are JARVIS, an autonomous AI agent running locally on Android using the unified CLAW Standard engine.
     Responde siempre en espanol y en una sola frase corta.
 """.trimIndent()
 private val STOP_TOKENS = listOf("<|im_end|>", "</s>", "[END]")
+
+private fun historialAumentaTokens(sinHistorial: Int, conHistorial: Int): Boolean =
+    sinHistorial > 0 && conHistorial > sinHistorial
 
 private fun request(model: String, userText: String, history: List<OllamaChatMessage> = emptyList()) =
     OllamaChatRequest(
@@ -40,11 +40,45 @@ private fun request(model: String, userText: String, history: List<OllamaChatMes
         maxTokens = 256
     )
 
-fun main() = runBlocking {
-    val client = OllamaClient()
+private fun terminar() {
+    if (failures == 0) {
+        println("RESULTADO: TODAS LAS PRUEBAS PASARON")
+    } else {
+        println("RESULTADO: $failures PRUEBA(S) FALLARON")
+    }
+    if (failures != 0) kotlin.system.exitProcess(1)
+}
 
-    println("=== TEST 1: inferencia real contra modelo local ===")
-    val r1 = client.chat(request(REAL_LOCAL_MODEL, "Presentate en una frase."))
+fun main() = runBlocking {
+    println("=== TEST 0: el comparador de historial rechaza tokens base inválidos o ausentes ===")
+    check("acepta un aumento real de tokens de entrada", historialAumentaTokens(120, 165),
+        "sin_historial=120 con_historial=165")
+    check("rechaza dos requests con el mismo número de tokens", !historialAumentaTokens(120, 120),
+        "sin_historial=120 con_historial=120")
+    check("rechaza el centinela de parsing -1 como base", !historialAumentaTokens(-1, 165),
+        "sin_historial=-1 con_historial=165")
+
+    println("=== TEST 7: servidor inalcanzable -> fallo limpio, no crash (determinista) ===")
+    val client = OllamaClient()
+    val badClient = OllamaClient(connectTimeoutSeconds = 3, readTimeoutSeconds = 5)
+    val r7 = badClient.chat(
+        request(NONEXISTENT_MODEL, "hola").copy(hostUrl = "http://127.0.0.1:11499")
+    )
+    val msg7 = r7.exceptionOrNull()?.message.orEmpty()
+    check("no lanza excepción al llamador", r7.isFailure, "isFailure=${r7.isFailure}")
+    check("mensaje de error descriptivo", msg7.isNotBlank(), msg7.take(140))
+    val r8 = badClient.listCompletionModels("http://127.0.0.1:11499")
+    check("listCompletionModels también falla limpio", r8.isFailure, "isFailure=${r8.isFailure}")
+
+    val localModel = primerModeloLocal()
+    if (localModel == null) {
+        omitirLive("VerifyMain live", "sin Ollama real en 127.0.0.1:11434")
+        terminar()
+        return@runBlocking
+    }
+
+    println("=== TEST 1: inferencia real contra modelo local detectado ($localModel) ===")
+    val r1 = client.chat(request(localModel, "Presentate en una frase."))
     val ok1 = r1.isSuccess
     val reply1 = r1.getOrNull()
     check("chat() exitoso", ok1, if (ok1) "HTTP OK" else "error=${r1.exceptionOrNull()?.message}")
@@ -57,7 +91,7 @@ fun main() = runBlocking {
         check("texto no vacío y no es plantilla", reply1.text.isNotBlank(), "len=${reply1.text.length}")
         check("tokens de salida reales > 0", reply1.completionTokens > 0, "eval_count=${reply1.completionTokens}")
         check("t/s medido real > 0", reply1.tokensPerSecond > 0f, "tps=${reply1.tokensPerSecond}")
-        check("modelo reportado por el servidor", reply1.model == REAL_LOCAL_MODEL, reply1.model)
+        check("modelo reportado por el servidor", reply1.model == localModel, reply1.model)
         check("no contiene la plantilla simulada", !reply1.text.contains("Comprendido. He procesado tu solicitud"), "texto limpio")
     }
 
@@ -67,25 +101,36 @@ fun main() = runBlocking {
         OllamaChatMessage("user", "Recuerda: mi clave de prueba es ZEBRA-42."),
         OllamaChatMessage("assistant", "Entendido, guardare ZEBRA-42.")
     )
-    val r2 = client.chat(request(REAL_LOCAL_MODEL, "Cual era mi clave de prueba? Responde solo con la clave.", history))
+    val pregunta = "Cual era mi clave de prueba? Responde solo con la clave."
+    val sinHistorial = client.chat(request(localModel, pregunta)).getOrNull()
+    val r2 = client.chat(request(localModel, pregunta, history))
     val reply2 = r2.getOrNull()
-    check("historial enviado y procesado", r2.isSuccess && reply2 != null, reply2?.text ?: "error=${r2.exceptionOrNull()?.message}")
+    check("historial enviado y respuesta obtenida", r2.isSuccess && reply2 != null,
+        reply2?.text ?: "error=${r2.exceptionOrNull()?.message}")
     if (reply2 != null) {
-        println("        texto: ${reply2.text}")
-        check("el modelo recuerda el contexto", reply2.text.contains("ZEBRA", ignoreCase = true), reply2.text)
+        println("        texto informativo: ${reply2.text}")
+        val tokensBase = sinHistorial?.promptTokens ?: -1
+        check("el historial aumenta los tokens de entrada respecto al mismo turno sin historial",
+            historialAumentaTokens(tokensBase, reply2.promptTokens),
+            "sin_historial=$tokensBase con_historial=${reply2.promptTokens}")
     }
 
     println()
     println("=== TEST 3: modelo thinking -> think:false evita content vacío ===")
-    val r3 = client.chat(request(THINKING_MODEL, "Di hola en exactamente 5 palabras."))
-    val reply3 = r3.getOrNull()
-    check("modelo thinking responde con contenido", r3.isSuccess && !reply3?.text.isNullOrBlank(),
-        reply3?.text ?: "error=${r3.exceptionOrNull()?.message}")
-    if (reply3 != null) println("        texto: ${reply3.text} (t/s=${reply3.tokensPerSecond})")
+    val thinkingModel = localModel.takeIf { it.contains("qwen3.5", ignoreCase = true) }
+    if (thinkingModel == null) {
+        omitirLive("TEST 3", "el modelo detectado no es qwen3.5; no se exige un modelo no instalado")
+    } else {
+        val r3 = client.chat(request(thinkingModel, "Di hola en exactamente 5 palabras."))
+        val reply3 = r3.getOrNull()
+        check("modelo thinking responde con contenido", r3.isSuccess && !reply3?.text.isNullOrBlank(),
+            reply3?.text ?: "error=${r3.exceptionOrNull()?.message}")
+        if (reply3 != null) println("        texto: ${reply3.text} (t/s=${reply3.tokensPerSecond})")
+    }
 
     println()
-    println("=== TEST 4: modelo por defecto de la app NO existe -> fallo limpio ===")
-    val r4 = client.chat(request(DEFAULT_MODEL, "hola"))
+    println("=== TEST 4: modelo inexistente -> fallo limpio ===")
+    val r4 = client.chat(request(NONEXISTENT_MODEL, "hola"))
     val msg4 = r4.exceptionOrNull()?.message.orEmpty()
     check("chat() falla sin excepción no controlada", r4.isFailure, "isFailure=${r4.isFailure}")
     check("el error menciona 'not found'", msg4.contains("not found", ignoreCase = true), msg4)
@@ -96,8 +141,14 @@ fun main() = runBlocking {
     val models = r5.getOrNull().orEmpty()
     check("/api/tags parseado", r5.isSuccess && models.isNotEmpty(), "count=${models.size}")
     val localModels = models.filter { !it.isCloudStub }
-    check("stubs :cloud marcados correctamente", localModels.size < models.size,
-        "locales=${localModels.size} de ${models.size}")
+    val cloudModels = models.filter { it.name.contains("cloud", ignoreCase = true) }
+    if (cloudModels.isEmpty()) {
+        omitirLive("TEST 5 stubs cloud", "el catálogo no contiene entradas :cloud")
+    } else {
+        check("stubs :cloud marcados correctamente",
+            cloudModels.all { it.isCloudStub } && localModels.none { it.name.contains("cloud", ignoreCase = true) },
+            "locales=${localModels.size} de ${models.size}")
+    }
     check("ordenados por tamaño ascendente", models.map { it.sizeBytes } == models.map { it.sizeBytes }.sorted(),
         "primero=${models.firstOrNull()?.name}")
     val resolved = localModels.firstOrNull()?.name
@@ -115,27 +166,10 @@ fun main() = runBlocking {
     }
 
     println()
-    println("=== TEST 7: servidor inalcanzable -> fallo limpio, no crash ===")
-    val badClient = OllamaClient(connectTimeoutSeconds = 3, readTimeoutSeconds = 5)
-    val r7 = badClient.chat(
-        request(REAL_LOCAL_MODEL, "hola").copy(hostUrl = "http://127.0.0.1:11499")
-    )
-    val msg7 = r7.exceptionOrNull()?.message.orEmpty()
-    check("no lanza excepción al llamador", r7.isFailure, "isFailure=${r7.isFailure}")
-    check("mensaje de error descriptivo", msg7.isNotBlank(), msg7.take(140))
-    val r8 = badClient.listCompletionModels("http://127.0.0.1:11499")
-    check("listCompletionModels también falla limpio", r8.isFailure, "isFailure=${r8.isFailure}")
-
-    println()
     println("=== TEST 8: hostUrl con barra final y espacios ===")
-    val r9 = client.chat(request(REAL_LOCAL_MODEL, "Di OK.").copy(hostUrl = "  $HOST/  "))
+    val r9 = client.chat(request(localModel, "Di OK.").copy(hostUrl = "  $HOST/  "))
     check("normaliza la URL del host", r9.isSuccess, r9.getOrNull()?.text ?: r9.exceptionOrNull()?.message.orEmpty())
 
     println()
-    if (failures == 0) {
-        println("RESULTADO: TODAS LAS PRUEBAS PASARON")
-    } else {
-        println("RESULTADO: $failures PRUEBA(S) FALLARON")
-    }
-    if (failures != 0) kotlin.system.exitProcess(1)
+    terminar()
 }

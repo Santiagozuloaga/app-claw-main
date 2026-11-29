@@ -316,7 +316,15 @@ fun ModelCardItem(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = if (status == DownloadStatus.VERIFYING) "Verificando Hash SHA256..." else "Descargando por partes (${"%.1f".format(pct)}%)",
+                            text = if (status == DownloadStatus.VERIFYING) {
+                                if (model.sha256.isBlank()) {
+                                    "Verificando sólo la talla (contenido no verificado)..."
+                                } else {
+                                    "Verificando SHA-256..."
+                                }
+                            } else {
+                                "Descargando por partes (${"%.1f".format(pct)}%)"
+                            },
                             color = NeonEmerald,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -327,7 +335,7 @@ fun ModelCardItem(
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     LinearProgressIndicator(
-                        progress = pct / 100f,
+                        progress = { pct / 100f },
                         modifier = Modifier.fillMaxWidth().height(6.dp),
                         color = NeonEmerald,
                         trackColor = DarkSurfaceVariant
@@ -336,6 +344,11 @@ fun ModelCardItem(
             }
 
             val avisoIntegridad = progress?.errorMessage?.takeIf { it.isNotBlank() }
+                ?: if (model.sha256.isBlank()) {
+                    "Sólo se verifica la talla; contenido no verificado (sin SHA-256 en el manifiesto)."
+                } else {
+                    null
+                }
             if (avisoIntegridad != null) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Surface(
@@ -399,6 +412,23 @@ fun ModelCardItem(
                             Icon(Icons.Default.PlayArrow, contentDescription = null, tint = DarkBackground, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Reanudar", color = DarkBackground, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+
+                    DownloadStatus.ERROR -> {
+                        Button(
+                            onClick = onDownload,
+                            colors = ButtonDefaults.buttonColors(containerColor = NeonAmber),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, tint = DarkBackground, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Reintentar", color = DarkBackground, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        IconButton(onClick = onDelete) {
+                            Icon(Icons.Default.Delete, contentDescription = "Eliminar", tint = RedError)
                         }
                     }
 

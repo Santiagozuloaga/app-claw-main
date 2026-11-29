@@ -1,17 +1,35 @@
 package verify
 
 import android.content.Context
+import com.example.clawcode.core.storage.InMemoryOllamaConfigStore
+import com.example.clawcode.core.storage.InMemorySesionesChatStore
+import com.example.clawcode.data.model.OllamaConfig
 import com.example.clawcode.data.model.TaskStatus
 import com.example.clawcode.engine.ClawEngine
+import com.example.clawcode.engine.OllamaChatReply
+import com.example.clawcode.engine.OllamaChatRequest
+import com.example.clawcode.engine.OllamaModelFootprint
+import com.example.clawcode.engine.OllamaModelInfo
+import com.example.clawcode.engine.ProveedorInferencia
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.net.InetSocketAddress
-import java.util.concurrent.CopyOnWriteArrayList
 
 private var failures = 0
 
@@ -33,6 +51,7 @@ private val FABRICATED = listOf(
 )
 
 private val json = Json { ignoreUnknownKeys = true }
+private const val WEBHOOK_QA = "https://api.openclaw.io/v1/whatsapp/webhook"
 
 private class PromptCapturingOllama(private val reply: String = "RESUMEN-REAL-DEL-MODELO") {
     val prompts = CopyOnWriteArrayList<String>()
@@ -62,6 +81,71 @@ private class PromptCapturingOllama(private val reply: String = "RESUMEN-REAL-DE
         exchange.responseBody.use { it.write(bytes) }
     }
 }
+
+private class ProviderControl(
+    private val gateFirst: CountDownLatch? = null,
+    private val onFirst: ((OllamaChatRequest) -> Unit)? = null
+) : ProveedorInferencia {
+    override val nombre: String = "control"
+    val requests = CopyOnWriteArrayList<OllamaChatRequest>()
+    val firstStarted = CountDownLatch(1)
+    val footprintCalls = AtomicInteger()
+    private val active = AtomicInteger()
+    val maxActive = AtomicInteger()
+
+    override suspend fun chat(
+        request: OllamaChatRequest,
+        onToken: ((String) -> Unit)?
+    ): Result<OllamaChatReply> {
+        val current = active.incrementAndGet()
+        maxActive.accumulateAndGet(current, ::maxOf)
+        requests += request
+        return try {
+            if (requests.size == 1) {
+                onFirst?.invoke(request)
+                firstStarted.countDown()
+                gateFirst?.await(5, TimeUnit.SECONDS)
+            }
+            val text = "RESPUESTA-CONTROL-${requests.size}"
+            onToken?.invoke(text)
+            Result.success(
+                OllamaChatReply(
+                    text = text,
+                    model = "modelo-viejo-servido",
+                    thinking = "",
+                    promptTokens = 12,
+                    completionTokens = 7,
+                    tokensPerSecond = 11f,
+                    latencyMs = 3L,
+                    stopReason = "stop",
+                    modelSelector = "modelo-viejo-servido"
+                )
+            )
+        } finally {
+            active.decrementAndGet()
+        }
+    }
+
+    override suspend fun listCompletionModels(hostUrl: String): Result<List<OllamaModelInfo>> =
+        Result.success(listOf(OllamaModelInfo("modelo-viejo-servido", 1_000L, false)))
+
+    override suspend fun loadedModelFootprint(
+        hostUrl: String,
+        model: String
+    ): Result<OllamaModelFootprint> {
+        footprintCalls.incrementAndGet()
+        return Result.success(OllamaModelFootprint(model, 1f, 0f, 4096, "Q4_K_M"))
+    }
+}
+
+private data class CambioRuntime(
+    val nombre: String,
+    val host: String,
+    val modelo: String,
+    val proveedor: String,
+    val clave: String,
+    val aplicar: (ClawEngine) -> Unit
+)
 
 private fun lastJarvis(engine: ClawEngine) =
     engine.chatMessages.value.lastOrNull { it.sender == "JARVIS" }?.text.orEmpty()
@@ -159,9 +243,12 @@ fun main() {
 
     println()
     println("=== QA-3: extremo a extremo contra Ollama real ===")
-    runBlocking {
+    val liveModel = runBlocking { primerModeloLocal() }
+    if (liveModel == null) {
+        omitirLive("QA-3", "sin Ollama real en 127.0.0.1:11434")
+    } else runBlocking {
         val live = ClawEngine()
-        live.updateOllamaConfig("http://127.0.0.1:11434", "qwen2.5:0.5b",
+        live.updateOllamaConfig("http://127.0.0.1:11434", liveModel,
             "https://api.openclaw.io/v1/whatsapp/webhook", false)
         live.injectSimulatedLog("VERIFY", "entrada de prueba ZQX-LIVE-77")
         live.executeQuickActionSummarizeLogs()
@@ -175,6 +262,214 @@ fun main() {
         check("t/s medidos en el modelo real", tps > 0f, "tps=$tps")
         check("inferencia real registrada",
             logsMatching(live, "[MODEL_RESPONSE_GENERATED] Acción rápida 'Resumir registros'") == 1, "ok")
+    }
+
+    println()
+    println("=== QA-4: dos acciones rápidas concurrentes se serializan ===")
+    runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val release = CountDownLatch(1)
+        val provider = ProviderControl(gateFirst = release)
+        val engine = ClawEngine(
+            ollamaClient = provider,
+            configStore = InMemoryOllamaConfigStore(),
+            sesionesStore = InMemorySesionesChatStore()
+        )
+        engine.updateOllamaConfig("http://runtime-control.invalid:11434", "modelo-control", WEBHOOK_QA, false)
+        try {
+            val first = scope.async { engine.executeQuickActionSummarizeLogs() }
+            check("QA-4a la primera acción entra en inferencia", provider.firstStarted.await(5, TimeUnit.SECONDS), "peticiones=${provider.requests.size}")
+            val sesionAntes = engine.sesionActiva.value
+            val second = scope.async(start = CoroutineStart.UNDISPATCHED) { engine.executeQuickActionCheckMemory() }
+            check("QA-4b la segunda acción llega al mutex sin solapar proveedor ni burbuja",
+                provider.requests.size == 1 && provider.maxActive.get() == 1,
+                "peticiones=${provider.requests.size} máximo_activo=${provider.maxActive.get()}")
+            check("QA-4c cambiar de sesión durante la acción se rechaza", !engine.nuevaSesion() && engine.sesionActiva.value == sesionAntes, "activa=${engine.sesionActiva.value}")
+            release.countDown()
+            withTimeout(5_000L) { first.await(); second.await() }
+            check("QA-4d ambas acciones terminan y publican sus tareas", provider.requests.size == 2 &&
+                provider.maxActive.get() == 1 &&
+                engine.tasks.value.filter { it.id.startsWith("task-quick-") }.size >= 2 &&
+                engine.tasks.value.filter { it.id.startsWith("task-quick-") }.all { it.status == TaskStatus.COMPLETED },
+                "peticiones=${provider.requests.size} máximo_activo=${provider.maxActive.get()} tareas=${engine.tasks.value.count { it.id.startsWith("task-quick-") }}")
+        } finally {
+            release.countDown()
+            scope.cancel()
+        }
+    }
+
+    println()
+    println("=== QA-5: chat y acción rápida comparten una cola, no dos escrituras ===")
+    runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val release = CountDownLatch(1)
+        val provider = ProviderControl(gateFirst = release)
+        val engine = ClawEngine(ollamaClient = provider, configStore = InMemoryOllamaConfigStore())
+        engine.updateOllamaConfig("http://runtime-control.invalid:11434", "modelo-control", WEBHOOK_QA, false)
+        val antes = engine.chatMessages.value.size
+        try {
+            val chat = scope.async { engine.sendChatMessage("turno de chat QA-5", null, null, null) }
+            check("QA-5a el chat entra primero en inferencia", provider.firstStarted.await(5, TimeUnit.SECONDS), "peticiones=${provider.requests.size}")
+            val quick = scope.async(start = CoroutineStart.UNDISPATCHED) { engine.executeQuickActionSummarizeLogs() }
+            check("QA-5b la acción llega al mutex y espera al chat",
+                provider.requests.size == 1 && provider.maxActive.get() == 1,
+                "peticiones=${provider.requests.size} máximo_activo=${provider.maxActive.get()}")
+            release.countDown()
+            withTimeout(5_000L) { chat.await(); quick.await() }
+            val nuevos = engine.chatMessages.value.drop(antes)
+            check("QA-5c los turnos quedan ordenados y sin burbujas entrelazadas",
+                nuevos.map { it.sender } == listOf("USER", "JARVIS", "JARVIS") &&
+                    nuevos[1].text == "RESPUESTA-CONTROL-1" && nuevos[2].text == "RESPUESTA-CONTROL-2",
+                nuevos.joinToString(" | ") { "${it.sender}:${it.text}" })
+            check("QA-5d el historial del chat no contiene la acción que aún esperaba",
+                provider.requests.first().history.none { it.content.contains("Resume en pocas líneas") },
+                "historial=${provider.requests.first().history.size}")
+            check("QA-5e el proveedor nunca tuvo dos llamadas activas", provider.maxActive.get() == 1,
+                "máximo_activo=${provider.maxActive.get()}")
+        } finally {
+            release.countDown()
+            scope.cancel()
+        }
+    }
+
+    println()
+    println("=== QA-7: una tarea espera la cola antes de pasar a RUNNING ===")
+    runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val release = CountDownLatch(1)
+        val provider = ProviderControl(gateFirst = release)
+        val engine = ClawEngine(ollamaClient = provider, configStore = InMemoryOllamaConfigStore())
+        engine.updateOllamaConfig("http://runtime-control.invalid:11434", "modelo-control", WEBHOOK_QA, false)
+        engine.addTask("Tarea QA-7", "debe esperar al chat", "JARVIS", com.example.clawcode.data.model.Priority.MEDIUM)
+        val taskId = engine.tasks.value.first { it.title == "Tarea QA-7" }.id
+        try {
+            val chat = scope.async { engine.sendChatMessage("ocupo la cola QA-7", null, null, null) }
+            check("QA-7a el chat entra primero en inferencia", provider.firstStarted.await(5, TimeUnit.SECONDS), "peticiones=${provider.requests.size}")
+            val tarea = scope.async(start = CoroutineStart.UNDISPATCHED) { engine.runTask(taskId, null) }
+            check("QA-7b la tarea aún no cambia de estado ni solapa el proveedor",
+                provider.requests.size == 1 && provider.maxActive.get() == 1 &&
+                    engine.tasks.value.first { it.id == taskId }.status == TaskStatus.PENDING,
+                "peticiones=${provider.requests.size} estado=${engine.tasks.value.first { it.id == taskId }.status}")
+            release.countDown()
+            withTimeout(5_000L) { chat.await(); tarea.await() }
+            val final = engine.tasks.value.first { it.id == taskId }
+            check("QA-7c la tarea termina después del chat y con su resultado real",
+                provider.requests.size == 2 && provider.maxActive.get() == 1 && final.status == TaskStatus.ERROR,
+                "peticiones=${provider.requests.size} máximo_activo=${provider.maxActive.get()} estado=${final.status}")
+        } finally {
+            release.countDown()
+            scope.cancel()
+        }
+    }
+
+    println()
+    println("=== QA-8: compactar memoria comparte la misma cola de inferencia ===")
+    runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val release = CountDownLatch(1)
+        val provider = ProviderControl(gateFirst = release)
+        val engine = ClawEngine(ollamaClient = provider, configStore = InMemoryOllamaConfigStore())
+        engine.updateOllamaConfig("http://runtime-control.invalid:11434", "modelo-control", WEBHOOK_QA, false)
+        engine.addMemory("nota-1", "Session", "contenido largo uno ".repeat(40))
+        engine.addMemory("nota-2", "Session", "contenido largo dos ".repeat(40))
+        try {
+            val chat = scope.async { engine.sendChatMessage("ocupo la cola QA-8", null, null, null) }
+            check("QA-8a el chat entra primero en inferencia", provider.firstStarted.await(5, TimeUnit.SECONDS), "peticiones=${provider.requests.size}")
+            val compactacion = scope.async(start = CoroutineStart.UNDISPATCHED) { engine.compactMemory() }
+            check("QA-8b compactar espera sin activar su indicador ni solapar el proveedor",
+                provider.requests.size == 1 && provider.maxActive.get() == 1 && !engine.isCompacting.value,
+                "peticiones=${provider.requests.size} compactando=${engine.isCompacting.value}")
+            release.countDown()
+            withTimeout(5_000L) { chat.await(); compactacion.await() }
+            check("QA-8c la compactación ocurre después y deja una entrada realmente resumida",
+                provider.requests.size == 2 && provider.maxActive.get() == 1 &&
+                    engine.memories.value.count { it.isCompacted } == 1 && !engine.isCompacting.value,
+                "peticiones=${provider.requests.size} compactadas=${engine.memories.value.count { it.isCompacted }}")
+        } finally {
+            release.countDown()
+            scope.cancel()
+        }
+    }
+
+    println()
+    println("=== QA-9: /bridge test también espera la cola de inferencia ===")
+    runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val release = CountDownLatch(1)
+        val provider = ProviderControl(gateFirst = release)
+        val engine = ClawEngine(ollamaClient = provider, configStore = InMemoryOllamaConfigStore())
+        engine.updateOllamaConfig("http://runtime-control.invalid:11434", "modelo-control", WEBHOOK_QA, false)
+        try {
+            val chat = scope.async { engine.sendChatMessage("ocupo la cola QA-9", null, null, null) }
+            check("QA-9a el chat entra primero en inferencia", provider.firstStarted.await(5, TimeUnit.SECONDS), "peticiones=${provider.requests.size}")
+            val puente = scope.async(start = CoroutineStart.UNDISPATCHED) { engine.sendConsolePrompt("/bridge test", null) }
+            check("QA-9b el sondeo del puente llega al mutex y no solapa el chat",
+                provider.requests.size == 1 && provider.maxActive.get() == 1 &&
+                    engine.consoleLogs.value.none { it.message.startsWith("[PRUEBA DEL PUENTE OPENCLAW]") },
+                "peticiones=${provider.requests.size} máximo_activo=${provider.maxActive.get()}")
+            release.countDown()
+            withTimeout(5_000L) { chat.await(); puente.await() }
+            check("QA-9c el puente responde después y conserva una sola llamada activa",
+                provider.requests.size == 2 && provider.maxActive.get() == 1 &&
+                    engine.consoleLogs.value.any { it.message.startsWith("[PRUEBA DEL PUENTE OPENCLAW]") },
+                "peticiones=${provider.requests.size} máximo_activo=${provider.maxActive.get()}")
+        } finally {
+            release.countDown()
+            scope.cancel()
+        }
+    }
+
+    println()
+    println("=== QA-6: cambiar el runtime en vuelo no reescribe el resultado viejo sobre el nuevo ===")
+    runBlocking {
+        val hostViejo = "http://runtime-viejo.invalid:11434"
+        val hostNuevo = "http://runtime-nuevo.invalid:11434"
+        val casos = listOf(
+            CambioRuntime("host", hostNuevo, "modelo-viejo", OllamaConfig.PROVEEDOR_OLLAMA, "") {
+                it.updateOllamaConfig(hostNuevo, "modelo-viejo", WEBHOOK_QA, false, null, null)
+            },
+            CambioRuntime("modelo", hostViejo, "modelo-nuevo", OllamaConfig.PROVEEDOR_OLLAMA, "clave-vieja") {
+                it.updateOllamaConfig(hostViejo, "modelo-nuevo", WEBHOOK_QA, false, null, null)
+            },
+            CambioRuntime("proveedor", hostViejo, "modelo-viejo", OllamaConfig.PROVEEDOR_SAGE, "") {
+                it.updateOllamaConfig(hostViejo, "modelo-viejo", WEBHOOK_QA, false, OllamaConfig.PROVEEDOR_SAGE, null)
+            },
+            CambioRuntime("API key", hostViejo, "modelo-viejo", OllamaConfig.PROVEEDOR_OLLAMA, "clave-nueva-ficticia") {
+                it.updateOllamaConfig(hostViejo, "modelo-viejo", WEBHOOK_QA, false, null, "clave-nueva-ficticia")
+            }
+        )
+        casos.forEach { caso ->
+            lateinit var engine: ClawEngine
+            val provider = ProviderControl(onFirst = { caso.aplicar(engine) })
+            val store = InMemorySesionesChatStore()
+            engine = ClawEngine(
+                ollamaClient = provider,
+                configStore = InMemoryOllamaConfigStore(),
+                sesionesStore = store
+            )
+            engine.updateOllamaConfig(hostViejo, "modelo-viejo", WEBHOOK_QA, false, OllamaConfig.PROVEEDOR_OLLAMA, "clave-vieja")
+            val sesionId = engine.sesionActiva.value!!
+            engine.sendChatMessage("cambio de ${caso.nombre}", null, null, null)
+            val config = engine.ollamaConfig.value
+            val log = engine.consoleLogs.value.lastOrNull { it.message.contains("[MODEL_RESPONSE_GENERATED]") }?.message.orEmpty()
+            val sesion = store.listar().first { it.id == sesionId }
+            check("QA-6 ${caso.nombre}: la configuración nueva sigue intacta",
+                config.hostUrl == caso.host && config.modelName == caso.modelo &&
+                    config.proveedor == caso.proveedor && config.apiKey == caso.clave && !config.isConnected,
+                "host=${config.hostUrl} modelo=${config.modelName} proveedor=${config.proveedor} conectada=${config.isConnected}")
+            check("QA-6 ${caso.nombre}: la respuesta y el log pertenecen al runtime capturado",
+                lastJarvis(engine) == "RESPUESTA-CONTROL-1" && log.contains(hostViejo) &&
+                    log.contains("modelo-viejo-servido") && log.contains("vía Ollama"),
+                log.take(150))
+            check("QA-6 ${caso.nombre}: la sesión guarda el selector y el host del turno servido",
+                sesion.modelo == "modelo-viejo-servido" && sesion.hostUrl == hostViejo &&
+                    sesion.proveedor == OllamaConfig.PROVEEDOR_OLLAMA,
+                "modelo=${sesion.modelo} host=${sesion.hostUrl} proveedor=${sesion.proveedor}")
+            check("QA-6 ${caso.nombre}: la telemetría vieja no contamina la nueva",
+                engine.hardwareTelemetry.value.tokensPerSecond == 0f &&
+                    engine.hardwareTelemetry.value.totalContextTokens == 0 && provider.footprintCalls.get() == 0,
+                "tps=${engine.hardwareTelemetry.value.tokensPerSecond} contexto=${engine.hardwareTelemetry.value.totalContextTokens} huellas=${provider.footprintCalls.get()}")
+        }
     }
 
     println()

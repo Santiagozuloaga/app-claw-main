@@ -1,5 +1,7 @@
 package verify
 
+import android.app.Application
+import androidx.lifecycle.viewModelScope
 import com.example.clawcode.core.memory.InMemoryMemoryStore
 import com.example.clawcode.core.memory.MemoryStore
 import com.example.clawcode.core.storage.InMemoryOllamaConfigStore
@@ -11,7 +13,13 @@ import com.example.clawcode.engine.OllamaChatRequest
 import com.example.clawcode.engine.OllamaModelFootprint
 import com.example.clawcode.engine.OllamaModelInfo
 import com.example.clawcode.engine.ProveedorInferencia
+import com.example.clawcode.viewmodel.ClawViewModel
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * La bóveda de memoria no persistía nada: `MemoryDatabase` estaba escrito, se compilaba con KSP en
@@ -83,6 +91,22 @@ private fun item(id: String, clave: String, valor: String, compactada: Boolean =
     id = id, key = clave, category = "Core", value = valor,
     tokenCount = (valor.length / 4).coerceAtLeast(1), isCompacted = compactada, updatedAt = "10:00"
 )
+
+private class BlockingMemoryStore(private val guardadas: List<MemoryItem>) : MemoryStore {
+    val loadEntered = CountDownLatch(1)
+    val releaseLoad = CountDownLatch(1)
+    val escrituras = CopyOnWriteArrayList<List<MemoryItem>>()
+
+    override fun load(): List<MemoryItem> {
+        loadEntered.countDown()
+        check(releaseLoad.await(10, TimeUnit.SECONDS)) { "la prueba no liberó load()" }
+        return guardadas
+    }
+
+    override fun saveAll(items: List<MemoryItem>) {
+        escrituras += items
+    }
+}
 
 fun main() {
     println("=== MC: hidratar la bóveda sin duplicar ni pisar ===")
@@ -209,6 +233,36 @@ fun main() {
                     consola(engine, "[RECHAZADO]").contains("$tokensAntes ->") &&
                     consola(engine, "[HECHO]").isEmpty(),
             "tokens=$tokensAntes consola=${consola(engine, "MEMORY_COMPACT").take(180)}")
+    }
+
+    println()
+    println("=== MC: el ViewModel no borra la bóveda mientras load() sigue bloqueado ===")
+    runBlocking {
+        val guardadas = listOf(item("persistida-1", "k1", "uno"), item("persistida-2", "k2", "dos"))
+        val store = BlockingMemoryStore(guardadas)
+        val vm = ClawViewModel.paraVerificacion(Application(), store)
+        try {
+            check("MC-20 la hidratación llegó al store y quedó bloqueada",
+                store.loadEntered.await(5, TimeUnit.SECONDS), "load_entered=${store.loadEntered.count == 0L}")
+            delay(250)
+            check("MC-21 no se guarda una lista vacía antes de terminar load()",
+                store.escrituras.isEmpty(), "escrituras=${store.escrituras.map { it.size }}")
+            store.releaseLoad.countDown()
+            val deadline = System.currentTimeMillis() + 5_000
+            while (vm.engine.memories.value.size != guardadas.size && System.currentTimeMillis() < deadline) {
+                delay(25)
+            }
+            check("MC-22 la bóveda persistida se hidrata completa",
+                vm.engine.memories.value.map { it.id } == guardadas.map { it.id },
+                "ids=${vm.engine.memories.value.map { it.id }}")
+            delay(250)
+            check("MC-23 el primer guardado ocurre después de hidratar y conserva los ids",
+                store.escrituras.isNotEmpty() && store.escrituras.all { it.map { m -> m.id } == guardadas.map { m -> m.id } },
+                "tamaños=${store.escrituras.map { it.size }}")
+        } finally {
+            store.releaseLoad.countDown()
+            vm.viewModelScope.cancel()
+        }
     }
 
     println()

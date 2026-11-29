@@ -22,7 +22,8 @@ import kotlinx.coroutines.flow.update
  *    ningún índice remoto consultado: `ManifestParser` parsea esos literales y de ahí salen las
  *    URLs de Hugging Face que usa [downloadManager].
  *  - La instalación sí es real: [isModelInstalled] pregunta por el fichero `model.gguf` que escribe
- *    `ModelDownloadManager` tras verificar talla y SHA-256 con `Sha256Verifier`.
+ *    `ModelDownloadManager`. Verifica siempre la talla y sólo verifica SHA-256 si el manifiesto lo
+ *    aporta; los tres descriptores de fábrica no lo traen, así que su contenido queda sin verificar.
  *  - [runtimeConfig] NO se persiste: vive en un `MutableStateFlow` y muere con el proceso, aunque la
  *    pantalla lo anuncie con un Toast «guardados». No se persiste porque ninguno de esos parámetros
  *    llega a un inferencer —esta build no ejecuta pesos en el proceso—; el turno real se construye

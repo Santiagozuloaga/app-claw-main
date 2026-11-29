@@ -26,6 +26,12 @@ private fun lastJarvis(engine: ClawEngine) =
 private fun logsContaining(engine: ClawEngine, needle: String) =
     engine.consoleLogs.value.filter { it.message.contains(needle) }
 
+private fun respuestaReal(text: String): Boolean =
+    text.isNotBlank() &&
+        !text.contains("[Runtime local sin respuesta]") &&
+        !text.contains("NO se procesó con ningún modelo") &&
+        !text.contains("Comprendido. He procesado tu solicitud")
+
 private fun send(engine: ClawEngine, text: String) =
     runBlocking { engine.sendChatMessage(text, null, null, MobileActionEngine(Context())) }
 
@@ -34,12 +40,21 @@ private fun engineAfterRestart(): ClawEngine =
     ClawEngine(configStore = PrefsOllamaConfigStore(Context()))
 
 fun main() {
+    val liveModel = runBlocking { primerModeloLocal() }
+    val modeloPersistido = liveModel ?: "qwen2.5:0.5b"
+
     println("=== PERS-1: sin datos guardados -> valores de fábrica, load() no inventa nada ===")
     FakePrefsDisk.reset()
     run {
         val store = PrefsOllamaConfigStore(Context())
         val loaded = store.load()
         check("load() devuelve null en una instalación limpia", loaded == null, "load()=$loaded")
+        check("el detector acepta una respuesta real", respuestaReal("PERSISTE"), "texto=PERSISTE")
+        check("el detector rechaza la reserva estática actual",
+            !respuestaReal("Comprendido. Tu solicitud NO se procesó con ningún modelo. [Runtime local sin respuesta]"),
+            "reserva actual rechazada")
+        check("el detector rechaza la plantilla simulada anterior",
+            !respuestaReal("Comprendido. He procesado tu solicitud"), "plantilla anterior rechazada")
 
         val engine = ClawEngine(configStore = store)
         check("el motor arranca con los valores por defecto",
@@ -52,13 +67,13 @@ fun main() {
     println("=== PERS-2: updateOllamaConfig() escribe en disco y se recupera íntegro ===")
     run {
         val engine = ClawEngine(configStore = PrefsOllamaConfigStore(Context()))
-        engine.updateOllamaConfig(HOST, "qwen2.5:0.5b", WEBHOOK, false)
+        engine.updateOllamaConfig(HOST, modeloPersistido, WEBHOOK, false)
 
         val onDisk = FakePrefsDisk.snapshot(PREFS_NAME)
         println("    ---- CONTENIDO PERSISTIDO ----")
         onDisk.forEach { (k, v) -> println("    $k = $v") }
         check("host guardado", onDisk["host_url"] == HOST, "${onDisk["host_url"]}")
-        check("modelo guardado", onDisk["model_name"] == "qwen2.5:0.5b", "${onDisk["model_name"]}")
+        check("modelo guardado", onDisk["model_name"] == modeloPersistido, "${onDisk["model_name"]}")
         check("webhook guardado", onDisk["openclaw_webhook_url"] == WEBHOOK, "${onDisk["openclaw_webhook_url"]}")
         check("flag local guardado", onDisk["use_on_device_litert_fallback"] == false,
             "${onDisk["use_on_device_litert_fallback"]}")
@@ -68,7 +83,7 @@ fun main() {
 
         val reread = PrefsOllamaConfigStore(Context()).load()
         check("relectura idéntica a lo guardado",
-            reread == OllamaConfig(HOST, "qwen2.5:0.5b", WEBHOOK, false, isConnected = false),
+            reread == OllamaConfig(HOST, modeloPersistido, WEBHOOK, false, isConnected = false),
             "$reread")
         check("isConnected restaurado como false, no como el 'true' de fábrica",
             reread?.isConnected == false, "isConnected=${reread?.isConnected}")
@@ -81,38 +96,44 @@ fun main() {
         check("el motor reiniciado NO vuelve al host del emulador",
             engine.ollamaConfig.value.hostUrl == HOST, engine.ollamaConfig.value.hostUrl)
         check("el motor reiniciado NO vuelve al modelo inexistente",
-            engine.ollamaConfig.value.modelName == "qwen2.5:0.5b", engine.ollamaConfig.value.modelName)
+            engine.ollamaConfig.value.modelName == modeloPersistido, engine.ollamaConfig.value.modelName)
 
-        send(engine, "Di la palabra PERSISTE y nada mas.")
-        val reply = lastJarvis(engine)
-        println("    ---- RESPUESTA DEL CHAT TRAS REINICIO ----")
-        println("    $reply")
-        check("respuesta real del modelo (sin reserva estática)",
-            reply.isNotBlank() && !reply.contains("Comprendido. He procesado tu solicitud"), "len=${reply.length}")
-        check("inferencia REAL registrada",
-            logsContaining(engine, "Inferencia REAL vía Ollama").isNotEmpty(),
-            logsContaining(engine, "Inferencia REAL vía Ollama").firstOrNull()?.message?.take(190) ?: "ninguno")
-        check("no hizo falta auto-resolver el modelo",
-            logsContaining(engine, "[MODEL_AUTORESOLVED]").isEmpty(), "ninguno")
+        if (liveModel == null) {
+            omitirLive("PERS-3-live", "sin Ollama real en $HOST")
+        } else {
+            send(engine, "Di la palabra PERSISTE y nada mas.")
+            val reply = lastJarvis(engine)
+            println("    ---- RESPUESTA DEL CHAT TRAS REINICIO ----")
+            println("    $reply")
+            check("respuesta real del modelo (sin reserva estática)",
+                respuestaReal(reply), "len=${reply.length}")
+            check("inferencia REAL registrada",
+                logsContaining(engine, "Inferencia REAL vía Ollama").isNotEmpty(),
+                logsContaining(engine, "Inferencia REAL vía Ollama").firstOrNull()?.message?.take(190) ?: "ninguno")
+            check("no hizo falta auto-resolver el modelo",
+                logsContaining(engine, "[MODEL_AUTORESOLVED]").isEmpty(), "ninguno")
+        }
     }
 
     println()
     println("=== PERS-4: la auto-resolución de modelo queda fijada para el siguiente arranque ===")
-    run {
+    if (liveModel == null) {
+        omitirLive("PERS-4", "sin Ollama real en $HOST")
+    } else run {
         val engine = ClawEngine(configStore = PrefsOllamaConfigStore(Context()))
-        engine.updateOllamaConfig(HOST, "qwen3.5:custom-claw", WEBHOOK, false)
+        engine.updateOllamaConfig(HOST, "modelo-inexistente-para-auto-resolver", WEBHOOK, false)
         send(engine, "Di la palabra AUTO y nada mas.")
 
         check("auto-resolución ocurrida",
             logsContaining(engine, "[MODEL_AUTORESOLVED]").isNotEmpty(),
             logsContaining(engine, "[MODEL_AUTORESOLVED]").firstOrNull()?.message?.take(160) ?: "ninguno")
-        val persistedModel = FakePrefsDisk.snapshot(PREFS_NAME)["model_name"]
+        val modeloResuelto = FakePrefsDisk.snapshot(PREFS_NAME)["model_name"]
         println("    ---- MODELO PERSISTIDO TRAS AUTO-RESOLUCIÓN ----")
-        println("    model_name = $persistedModel")
+        println("    model_name = $modeloResuelto")
         check("el modelo que sí existe queda persistido",
-            persistedModel == "qwen2.5:0.5b", "$persistedModel")
+            modeloResuelto == liveModel, "$modeloResuelto")
         check("config en memoria coherente con el disco",
-            engine.ollamaConfig.value.modelName == persistedModel, engine.ollamaConfig.value.modelName)
+            engine.ollamaConfig.value.modelName == modeloResuelto, engine.ollamaConfig.value.modelName)
 
         val restarted = engineAfterRestart()
         send(restarted, "Di la palabra SEGUNDO y nada mas.")
@@ -131,10 +152,13 @@ fun main() {
             engine.ollamaConfig.value.hostUrl == "http://127.0.0.1:11434",
             engine.ollamaConfig.value.hostUrl)
         val memStore = InMemoryOllamaConfigStore()
-        memStore.save(OllamaConfig(HOST, "qwen2.5:0.5b", WEBHOOK, false))
+        val discoAntes = FakePrefsDisk.snapshot(PREFS_NAME)
+        val centinela = "http://127.0.0.1:11555"
+        memStore.save(OllamaConfig(centinela, "modelo-centinela", WEBHOOK, false))
+        val discoDespues = FakePrefsDisk.snapshot(PREFS_NAME)
         check("store en memoria no toca el disco",
-            FakePrefsDisk.snapshot(PREFS_NAME)["host_url"] == HOST && memStore.load()?.hostUrl == HOST,
-            "mem=${memStore.load()?.hostUrl}")
+            discoAntes == discoDespues && memStore.load()?.hostUrl == centinela,
+            "mem=${memStore.load()?.hostUrl} disco=${discoAntes == discoDespues}")
         check("store en memoria independiente por instancia",
             InMemoryOllamaConfigStore().load() == null, "load()=${InMemoryOllamaConfigStore().load()}")
     }

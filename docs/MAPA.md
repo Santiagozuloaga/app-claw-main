@@ -1,10 +1,10 @@
 # MAPA — CLAW Android (`app-claw-main`)
 
 Alcance de este índice: **núcleo del motor** (engine + core + viewmodel) y las pantallas que
-tocan el runtime. Ficheros `.kt` de `app/src/main`: **63** (medido el 2026-11-26).
+tocan el runtime. Ficheros `.kt` de `app/src/main`: **63** (medido el 2026-11-28).
 Paquete raíz: `app/src/main/java/com/example/clawcode/`.
 
-Cifras de líneas medidas el 2026-11-26 con `wc -l`. Símbolos verificados con `grep` el mismo día
+Cifras de líneas medidas el 2026-11-28 con `wc -l`. Símbolos verificados con `grep` el mismo día
 contra el árbol actual. Ruta y símbolo verificados por separado.
 
 ## Capas y dependencias
@@ -19,30 +19,39 @@ contra el árbol actual. Ruta y símbolo verificados por separado.
 
 ## Ficheros clave
 
-- `engine/ClawEngine.kt` (2266 líneas) — estado global de la app y orquestación. StateFlows
+- `engine/ClawEngine.kt` (2511 líneas) — estado global de la app y orquestación. StateFlows
   expuestos: `tasks`, `memories`, `tools`, `stats`, `ollamaConfig`, `chatAwaitingRuntime`,
   `consoleLogs`, `isCompacting`, `whatsAppMessages`, `jarvisModfile`, `fileAttachments`,
   `chatMessages`, `sesiones`, `sesionActiva`, `hardwareTelemetry`.
   - `class ClawEngine(ollamaClient: ProveedorInferencia, configStore, chatStore, sesionesStore)`.
   - `runLocalInference()` es la única vía de inferencia del chat: aplica el presupuesto de
-    contexto, llama al proveedor activo y devuelve `Result<OllamaChatReply>`.
+    contexto, captura una instantánea `RuntimeTurno(config, cliente, modeloResuelto)` y devuelve
+    `ResultadoInferencia.Exito/Fallo`; una respuesta tardía no reescribe otro runtime.
+  - `chatTurnMutex` serializa chat, acciones rápidas, tareas, compactación y sondeo del puente.
   - `cerebroActivo()` decide el backend según `OllamaConfig.proveedor` (`ollama`,
     `openai-compatible`, `sage`).
 - `engine/ProveedorInferencia.kt` (53 líneas) — puerto de cerebro: `nombre`, `chat(...)`,
   `listCompletionModels(...)`, `loadedModelFootprint(...)` y `unloadModel(...)` (con
   implementación por defecto que declara la ausencia del endpoint).
-- `engine/OllamaClient.kt` (528 líneas) — cliente HTTP real contra Ollama: `POST /api/chat`
+- `engine/OllamaClient.kt` (529 líneas) — cliente HTTP real contra Ollama: `POST /api/chat`
   (`stream`, `think:false`, `num_predict`, `num_ctx`), `GET /api/tags`, `GET /api/ps` y
   `POST /api/generate` con `keep_alive:0` para descargar el modelo.
 - `engine/OpenAiCompatibleClient.kt`, `engine/SageClient.kt` — otros dos backends tras el mismo
   puerto. No exponen huella de RAM: devuelven `failure` para que la interfaz diga "sin medir".
 - `engine/MobileActionEngine.kt` — acciones de dispositivo y TTS: `executeActionIntent(...)`,
   `parseNaturalLanguageToFunctionCall(prompt)`, `getActionCatalog()`, `launchAppByName(...)`.
-- `core/model/QwenModelBridgeService.kt` (256 líneas) — verificación del modelo servido por HTTP.
+- `core/model/QwenModelBridgeService.kt` (484 líneas) — verificación del modelo servido por HTTP.
   `QwenModelBridgeState` (`Unloaded`, `Loading`, `Ready`, `Inferring`, `Error`),
   `QwenTestInferenceResult`, `loadQwenModelAsync(...)`, `runTestInference(...)`,
-  `unloadModelAsync()`. `Ready` publica `sizeMb` **y** `sizeOrigin` para no confundir peso en
+  `unloadModelAsync()`. `operationMutex` serializa las operaciones; una inferencia completada fija
+  el modelo nuevo aunque cancele el footprint. `activeRuntime` identifica el modelo verificado y
+  `estadoRuntime` la identidad completa del estado publicado; una instantánea sólo se restaura si
+  su origen sigue vigente. `Ready` publica `sizeMb` **y** `sizeOrigin` para no confundir peso en
   disco con RAM cargada.
+- `core/download/ModelDownloadManager.kt` (625 líneas) — descarga con OkHttp, `Range` + `If-Range`,
+  negociación estricta de `206`/`Content-Range`, reinicio del temporal ante un `200`, sidecar
+  `<modelId>.part.meta`, cancelación activa, integridad SHA-256 y sustitución atómica mediante
+  `android.system.Os.rename`.
 - `core/storage/OllamaConfigStore.kt` — `interface OllamaConfigStore` (`load()`, `save(config)`),
   `InMemoryOllamaConfigStore` y `PrefsOllamaConfigStore(context)`.
 - `core/EventBus.kt` — `object EventBus` con `events: SharedFlow<AppEvent>`, `publish(event)`,
@@ -78,9 +87,11 @@ bash compile.sh                 # compila las fuentes REALES del módulo + los a
 bash run.sh verify.VerifyE2EKt  # ejecuta un arnés concreto
 ```
 
-Ficheros de arnés en `tools/verify-offsdk/`: **39**. Compilan el Kotlin real del módulo contra
-stubs funcionales de Android; `compile.sh` **no** compila las pantallas Compose ni `MainActivity.kt`
-(eso lo detecta Gradle).
+Ficheros de arnés en `tools/verify-offsdk/`: **42** (41 en la compilación general y
+`VerifyMobileActionReal` aparte). Compilan el Kotlin real del módulo contra stubs funcionales de
+Android; `compile.sh` **no** compila las pantallas Compose ni `MainActivity.kt` (eso lo detecta
+Gradle). `RuntimeLocal.kt` omite las secciones live cuando Ollama está apagado, sin arrancarlo ni
+escanear la red.
 
 Build real de Android (wrapper versionado en el repo):
 
